@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{53E3714B-7058-4B7A-B0CB-6E7D188B1705}</ProjectGuid>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>IiqWorksToolbox</RootNamespace>
+    <AssemblyName>IiqWorksToolbox</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <LangVersion>7.3</LangVersion>
+    <Deterministic>true</Deterministic>
+    <Prefer32Bit>false</Prefer32Bit>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\IiqWorksToolbox.ico</ApplicationIcon>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="ToolboxModels.cs" />
+    <Compile Include="ToolboxUserSettings.cs" />
+    <Compile Include="ToolboxServices.cs" />
+    <Compile Include="CockpitRepository.cs" />
+    <Compile Include="UpdateService.cs" />
+    <Compile Include="LicenseServices.cs" />
+    <Compile Include="LicenseGuard.cs" />
+    <Compile Include="LicenseAutomation.cs" />
+    <Compile Include="LicenseCacheArchive.cs" />
+    <Compile Include="ToolboxAuditLog.cs" />
+    <Compile Include="DarkComboBox.cs" />
+    <Compile Include="DarkTabControl.cs" />
+    <Compile Include="MainForm.cs" />
+    <Compile Include="RepositoryPanel.cs" />
+    <Compile Include="OnlineRepositoryPanel.cs" />
+    <Compile Include="LicensePanel.cs" />
+    <Compile Include="PathSettingsPanel.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="app.manifest" />
+    <Content Include="Assets\IiqWorksToolbox.ico" />
+    <None Include="Assets\IiqWorksToolbox-256.png" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

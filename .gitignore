@@ -1,0 +1,28 @@
+# Build outputs
+src/**/bin/
+src/**/obj/
+dist/
+.smoke/
+
+# Local IDE and test state
+.vs/
+.vscode/
+*.user
+*.suo
+*.pdb
+__pycache__/
+*.pyc
+
+# Local logs, caches and credentials
+*.log
+logs/
+cache/
+updates/
+*.license-cache.zip
+*.auth.json
+*.token
+
+# Operating-system files
+Thumbs.db
+Desktop.ini
+.DS_Store

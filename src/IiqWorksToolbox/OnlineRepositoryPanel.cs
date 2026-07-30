@@ -1,0 +1,1173 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace IiqWorksToolbox
+{
+    internal sealed class OnlineRepositoryPanel : UserControl
+    {
+        private sealed class CatalogTypeOption
+        {
+            internal string Value { get; set; }
+            internal string Label { get; set; }
+
+            public override string ToString()
+            {
+                return Label ?? Value ?? string.Empty;
+            }
+        }
+
+        private static readonly Color WindowColor = Color.FromArgb(15, 20, 27);
+        private static readonly Color CardColor = Color.FromArgb(25, 32, 42);
+        private static readonly Color GridColor = Color.FromArgb(18, 24, 31);
+        private static readonly Color HeaderColor = Color.FromArgb(31, 42, 54);
+        private static readonly Color OutlineColor = Color.FromArgb(234, 105, 34);
+        private static readonly Color TextColor = Color.FromArgb(232, 239, 246);
+        private static readonly Color MutedColor = Color.FromArgb(143, 158, 174);
+        private static readonly Color SuccessColor = Color.FromArgb(48, 185, 139);
+        private static readonly Color WarningColor = Color.FromArgb(245, 190, 67);
+
+        private readonly ToolboxService service;
+        private readonly Action<string, bool> report;
+        private readonly Label connectionState;
+        private readonly TextBox filterBox;
+        private readonly DarkComboBox typeFilterBox;
+        private readonly DataGridView packageGrid;
+        private readonly CheckedListBox versionList;
+        private readonly TextBox detailBox;
+        private readonly DataGridView queueGrid;
+        private readonly Panel progressTrack;
+        private readonly Panel progressFill;
+        private readonly Label progressLabel;
+        private readonly Button refreshButton;
+        private readonly Button addButton;
+        private readonly Button downloadButton;
+        private readonly Button cancelButton;
+        private readonly Button loginButton;
+        private readonly List<CockpitCatalogItem> catalog;
+        private readonly List<CockpitDownloadSelection> queue;
+        private CancellationTokenSource downloadCancellation;
+        private CockpitCatalogSnapshot snapshot;
+        private bool suppressVersionEvents;
+        private bool suppressTypeFilterEvents;
+        private bool previewMode;
+        private int detailRequestSerial;
+
+        internal OnlineRepositoryPanel(
+            ToolboxService service,
+            Action<string, bool> report)
+        {
+            this.service = service;
+            this.report = report;
+            catalog = new List<CockpitCatalogItem>();
+            queue = new List<CockpitDownloadSelection>();
+            Dock = DockStyle.Fill;
+            BackColor = WindowColor;
+            Padding = new Padding(0);
+
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = WindowColor,
+                ColumnCount = 1,
+                RowCount = 4,
+                Padding = new Padding(0),
+            };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 56));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 44));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            Controls.Add(root);
+
+            var header = NewPanel(CardColor);
+            header.Padding = new Padding(18, 12, 18, 10);
+            root.Controls.Add(header, 0, 0);
+
+            var title = NewLabel(
+                "Cockpit 在线软件包",
+                11F,
+                FontStyle.Bold,
+                TextColor);
+            title.Location = new Point(18, 12);
+            title.AutoSize = true;
+            header.Controls.Add(title);
+
+            connectionState = NewLabel(
+                "工具箱会按需启动 Cockpit 后台服务；不读取或保存登录凭据。",
+                8.4F,
+                FontStyle.Regular,
+                MutedColor);
+            connectionState.Location = new Point(18, 41);
+            connectionState.AutoSize = true;
+            header.Controls.Add(connectionState);
+
+            loginButton = NewButton("启动并登录", false);
+            loginButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            loginButton.Size = new Size(154, 38);
+            loginButton.Location = new Point(594, 16);
+            loginButton.Click += async delegate
+            {
+                await LoginAsync();
+            };
+            header.Controls.Add(loginButton);
+
+            refreshButton = NewButton("刷新在线目录", true);
+            refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            refreshButton.Size = new Size(132, 38);
+            refreshButton.Location = new Point(760, 16);
+            refreshButton.Click += async delegate { await RefreshAsync(); };
+            header.Controls.Add(refreshButton);
+            header.Resize += delegate
+            {
+                refreshButton.Left = Math.Max(
+                    710,
+                    header.ClientSize.Width - refreshButton.Width - 18);
+                loginButton.Left = refreshButton.Left -
+                    loginButton.Width -
+                    12;
+            };
+
+            var catalogSplit = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                BackColor = WindowColor,
+                SplitterWidth = 6,
+                FixedPanel = FixedPanel.None,
+            };
+            catalogSplit.SizeChanged += delegate
+            {
+                if (catalogSplit.ClientSize.Width > 720)
+                {
+                    var target = Math.Max(
+                        360,
+                        (int)(catalogSplit.ClientSize.Width * 0.57));
+                    var maximum = catalogSplit.ClientSize.Width - 300 -
+                        catalogSplit.SplitterWidth;
+                    catalogSplit.SplitterDistance = Math.Min(target, maximum);
+                }
+            };
+            root.Controls.Add(catalogSplit, 0, 1);
+            catalogSplit.Panel1.Padding = new Padding(0, 10, 6, 6);
+            catalogSplit.Panel2.Padding = new Padding(6, 10, 0, 6);
+
+            var leftCard = NewPanel(CardColor);
+            leftCard.Padding = new Padding(14);
+            catalogSplit.Panel1.Controls.Add(leftCard);
+
+            var leftLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 2,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            leftLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            leftCard.Controls.Add(leftLayout);
+
+            var filterLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            filterLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
+            filterLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+            leftLayout.Controls.Add(filterLayout, 0, 0);
+
+            filterBox = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Height = 30,
+                BackColor = GridColor,
+                ForeColor = TextColor,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Microsoft YaHei UI", 9F),
+                Margin = new Padding(0, 0, 8, 6),
+            };
+            filterBox.TextChanged += delegate { ApplyFilter(); };
+            filterLayout.Controls.Add(filterBox, 0, 0);
+
+            typeFilterBox = new DarkComboBox(
+                GridColor,
+                Color.FromArgb(105, 56, 31),
+                TextColor,
+                MutedColor)
+            {
+                Dock = DockStyle.Fill,
+                Font = new Font("Microsoft YaHei UI", 8.5F),
+                Margin = new Padding(0, 0, 0, 6),
+                DropDownWidth = 190,
+            };
+            typeFilterBox.SelectedIndexChanged += delegate
+            {
+                if (!suppressTypeFilterEvents)
+                {
+                    ApplyFilter();
+                }
+            };
+            filterLayout.Controls.Add(typeFilterBox, 1, 0);
+
+            packageGrid = NewGrid();
+            packageGrid.Dock = DockStyle.Fill;
+            packageGrid.Margin = new Padding(0);
+            packageGrid.Columns.Add(NewTextColumn("displayName", "软件包", 270));
+            packageGrid.Columns.Add(NewTextColumn("version", "最新版本", 105));
+            packageGrid.Columns.Add(NewTextColumn("type", "类型", 72));
+            packageGrid.SelectionChanged += async delegate
+            {
+                await LoadSelectedPackageAsync();
+            };
+            leftLayout.Controls.Add(packageGrid, 0, 1);
+
+            var rightCard = NewPanel(CardColor);
+            rightCard.Padding = new Padding(14);
+            catalogSplit.Panel2.Controls.Add(rightCard);
+
+            var detailLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 4,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 92));
+            detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            detailLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            rightCard.Controls.Add(detailLayout);
+
+            var versionTitle = NewLabel(
+                "选择要下载的精确版本",
+                9.2F,
+                FontStyle.Bold,
+                TextColor);
+            versionTitle.Dock = DockStyle.Fill;
+            versionTitle.TextAlign = ContentAlignment.MiddleLeft;
+            detailLayout.Controls.Add(versionTitle, 0, 0);
+
+            versionList = new CheckedListBox
+            {
+                Dock = DockStyle.Fill,
+                BackColor = GridColor,
+                ForeColor = TextColor,
+                BorderStyle = BorderStyle.FixedSingle,
+                CheckOnClick = true,
+                Font = new Font("Consolas", 9F),
+            };
+            versionList.SelectedIndexChanged += async delegate
+            {
+                if (!suppressVersionEvents)
+                {
+                    await LoadSelectedPackageDetailsAsync();
+                }
+            };
+            detailLayout.Controls.Add(versionList, 0, 1);
+
+            addButton = NewButton("加入批量下载队列", true);
+            addButton.Dock = DockStyle.Fill;
+            addButton.Margin = new Padding(0, 6, 0, 0);
+            addButton.Click += delegate { AddCheckedVersionsToQueue(); };
+            detailLayout.Controls.Add(addButton, 0, 2);
+
+            detailBox = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                WordWrap = true,
+                BackColor = GridColor,
+                ForeColor = TextColor,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Microsoft YaHei UI", 8.5F),
+                Text = "选择软件包后显示描述、文档、精确版本和 KRC / iiQWorks.Sim 依赖范围。",
+            };
+            detailBox.Margin = new Padding(0, 8, 0, 0);
+            detailLayout.Controls.Add(detailBox, 0, 3);
+
+            var queueCard = NewPanel(CardColor);
+            queueCard.Padding = new Padding(14, 10, 14, 10);
+            root.Controls.Add(queueCard, 0, 2);
+
+            var queueTitle = NewLabel(
+                "批量下载队列",
+                9.3F,
+                FontStyle.Bold,
+                TextColor);
+            queueTitle.Dock = DockStyle.Top;
+            queueTitle.Height = 26;
+            queueCard.Controls.Add(queueTitle);
+
+            queueGrid = NewGrid();
+            queueGrid.Dock = DockStyle.Fill;
+            queueGrid.Columns.Add(NewTextColumn("name", "软件包", 280));
+            queueGrid.Columns.Add(NewTextColumn("version", "精确版本", 105));
+            queueGrid.Columns.Add(NewTextColumn("type", "类型", 72));
+            queueGrid.Columns.Add(NewTextColumn("state", "校验状态", 260));
+            queueCard.Controls.Add(queueGrid);
+            queueGrid.BringToFront();
+
+            var actions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 42,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = Color.Transparent,
+                Padding = new Padding(0, 5, 0, 0),
+            };
+            queueCard.Controls.Add(actions);
+
+            downloadButton = NewButton("开始批量下载", true);
+            downloadButton.Size = new Size(150, 34);
+            downloadButton.Click += async delegate { await DownloadQueueAsync(); };
+            actions.Controls.Add(downloadButton);
+
+            var remove = NewButton("移除所选", false);
+            remove.Size = new Size(108, 34);
+            remove.Click += delegate { RemoveSelectedQueueItem(); };
+            actions.Controls.Add(remove);
+
+            var clear = NewButton("清空队列", false);
+            clear.Size = new Size(108, 34);
+            clear.Click += delegate
+            {
+                queue.Clear();
+                RefreshQueueGrid();
+            };
+            actions.Controls.Add(clear);
+
+            cancelButton = NewButton("取消下载", false);
+            cancelButton.Size = new Size(108, 34);
+            cancelButton.Enabled = false;
+            cancelButton.Click += delegate
+            {
+                if (downloadCancellation != null)
+                {
+                    downloadCancellation.Cancel();
+                }
+            };
+            actions.Controls.Add(cancelButton);
+
+            progressLabel = NewLabel(
+                "等待任务",
+                8.2F,
+                FontStyle.Regular,
+                MutedColor);
+            progressLabel.AutoSize = false;
+            progressLabel.Size = new Size(220, 30);
+            progressLabel.TextAlign = ContentAlignment.MiddleLeft;
+            actions.Controls.Add(progressLabel);
+
+            progressTrack = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 5,
+                BackColor = Color.FromArgb(42, 54, 68),
+            };
+            progressFill = new Panel
+            {
+                Dock = DockStyle.Left,
+                Width = 0,
+                BackColor = OutlineColor,
+            };
+            progressTrack.Controls.Add(progressFill);
+            queueCard.Controls.Add(progressTrack);
+
+            var footer = NewLabel(
+                "下载文件由 Cockpit 写入其官方 Downloads 目录；工具只排队并校验，不自动安装。",
+                8F,
+                FontStyle.Regular,
+                MutedColor);
+            footer.Dock = DockStyle.Fill;
+            footer.TextAlign = ContentAlignment.MiddleLeft;
+            root.Controls.Add(footer, 0, 3);
+        }
+
+        internal async Task RefreshAsync()
+        {
+            previewMode = false;
+            refreshButton.Enabled = false;
+            connectionState.Text = "正在读取 Cockpit 登录状态和在线目录…";
+            connectionState.ForeColor = MutedColor;
+            try
+            {
+                snapshot = await Task.Run(() => service.ReadCockpitCatalog());
+                catalog.Clear();
+                catalog.AddRange(snapshot.Items);
+                RefreshTypeFilter();
+                connectionState.Text = snapshot.Message;
+                connectionState.ForeColor =
+                    snapshot.LoggedIn &&
+                    snapshot.CatalogAvailable &&
+                    !snapshot.UsedCachedIndex
+                        ? SuccessColor
+                        : WarningColor;
+                ApplyFilter();
+                report(
+                    snapshot.Message,
+                    snapshot.CatalogAvailable);
+            }
+            catch (Exception ex)
+            {
+                connectionState.Text = "在线目录读取失败：" + ex.Message;
+                connectionState.ForeColor = WarningColor;
+                report(connectionState.Text, false);
+            }
+            finally
+            {
+                refreshButton.Enabled = true;
+                UpdateLoginButton();
+            }
+        }
+
+        private async Task LoginAsync()
+        {
+            previewMode = false;
+            loginButton.Enabled = false;
+            refreshButton.Enabled = false;
+            connectionState.Text =
+                "正在启动 Cockpit 后台服务并读取官方授权地址…";
+            connectionState.ForeColor = MutedColor;
+            try
+            {
+                var result = await Task.Run(() =>
+                    service.OpenCockpitLogin());
+                connectionState.Text = result.Message;
+                connectionState.ForeColor = result.Success
+                    ? SuccessColor
+                    : WarningColor;
+                report(result.Message, result.Success);
+                if (result.Success)
+                {
+                    await RefreshAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                connectionState.Text =
+                    "Cockpit 启动或登录流程失败：" + ex.Message;
+                connectionState.ForeColor = WarningColor;
+                report(connectionState.Text, false);
+            }
+            finally
+            {
+                refreshButton.Enabled = true;
+                UpdateLoginButton();
+            }
+        }
+
+        private void UpdateLoginButton()
+        {
+            if (previewMode)
+            {
+                loginButton.Text = "预览模式";
+                loginButton.Enabled = false;
+                return;
+            }
+            if (snapshot != null && snapshot.LoggedIn)
+            {
+                loginButton.Text = "Cockpit 已登录";
+                loginButton.Enabled = false;
+                return;
+            }
+            if (snapshot != null && snapshot.ServiceAvailable)
+            {
+                loginButton.Text = "浏览器授权";
+                loginButton.Enabled = true;
+                return;
+            }
+            loginButton.Text = "启动并登录";
+            loginButton.Enabled = true;
+        }
+
+        internal void LoadPreviewData()
+        {
+            previewMode = true;
+            snapshot = new CockpitCatalogSnapshot
+            {
+                ServiceAvailable = true,
+                LoggedIn = true,
+                Message = "Cockpit 已登录 · 在线目录 3 个软件包 · 本地下载 2 个版本",
+            };
+            catalog.Clear();
+            catalog.Add(new CockpitCatalogItem
+            {
+                Identifier = "iiqka.ai.vision",
+                DisplayName = "iiQKA.AI Vision",
+                Version = "2.1.0",
+                Versions = new[] { "2.1.0", "2.0.0", "1.5.0" },
+                Type = "kop",
+                Description = "视觉伺服、点云处理和机器人抓取软件包。",
+            });
+            catalog.Add(new CockpitCatalogItem
+            {
+                Identifier = "iiqka.apptech",
+                DisplayName = "iiQKA.AppTech",
+                Version = "2.0.2",
+                Versions = new[] { "2.0.2", "2.0.1" },
+                Type = "kop",
+            });
+            catalog.Add(new CockpitCatalogItem
+            {
+                Identifier = "iiqka.conveyortech",
+                DisplayName = "iiQKA.ConveyorTech",
+                Version = "9.3.0",
+                Versions = new[] { "9.3.0", "9.2.1" },
+                Type = "kop",
+            });
+            connectionState.Text = snapshot.Message;
+            connectionState.ForeColor = SuccessColor;
+            RefreshTypeFilter();
+            ApplyFilter();
+            UpdateLoginButton();
+        }
+
+        private void RefreshTypeFilter()
+        {
+            var selectedType = SelectedPackageType();
+            var canonicalTypes = new[]
+            {
+                "application",
+                "bundle",
+                "devicedescription",
+                "kop",
+                "kip",
+                "os",
+                "script",
+                "swu",
+                "vcmx",
+            };
+            var availableTypes = canonicalTypes
+                .Concat(catalog.Select(item => item.Type))
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .GroupBy(
+                    NormalizeCatalogTypeValue,
+                    StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .OrderBy(TypeSortOrder)
+                .ThenBy(FormatPackageType, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            suppressTypeFilterEvents = true;
+            try
+            {
+                typeFilterBox.Items.Clear();
+                typeFilterBox.Items.Add(new CatalogTypeOption
+                {
+                    Value = string.Empty,
+                    Label = "全部类型",
+                });
+                foreach (var type in availableTypes)
+                {
+                    typeFilterBox.Items.Add(new CatalogTypeOption
+                    {
+                        Value = type,
+                        Label = FormatPackageType(type),
+                    });
+                }
+                var selectedIndex = 0;
+                for (var index = 1; index < typeFilterBox.Items.Count; index++)
+                {
+                    var option = typeFilterBox.Items[index] as CatalogTypeOption;
+                    if (option != null &&
+                        string.Equals(
+                            NormalizeCatalogTypeValue(option.Value),
+                            NormalizeCatalogTypeValue(selectedType),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedIndex = index;
+                        break;
+                    }
+                }
+                typeFilterBox.SelectedIndex = selectedIndex;
+            }
+            finally
+            {
+                suppressTypeFilterEvents = false;
+            }
+        }
+
+        private void ApplyFilter()
+        {
+            detailRequestSerial++;
+            var filter = (filterBox.Text ?? string.Empty).Trim();
+            var selectedType = NormalizeCatalogTypeValue(
+                SelectedPackageType());
+            var visible = catalog.Where(item =>
+                (string.IsNullOrWhiteSpace(selectedType) ||
+                 string.Equals(
+                     NormalizeCatalogTypeValue(item.Type),
+                     selectedType,
+                     StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrWhiteSpace(filter) ||
+                 (item.DisplayName ?? string.Empty).IndexOf(
+                     filter,
+                     StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                 (item.Identifier ?? string.Empty).IndexOf(
+                     filter,
+                     StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
+            packageGrid.Rows.Clear();
+            foreach (var item in visible)
+            {
+                var index = packageGrid.Rows.Add(
+                    item.DisplayName,
+                    item.Version,
+                    FormatPackageType(item.Type));
+                packageGrid.Rows[index].Tag = item;
+            }
+            if (packageGrid.Rows.Count > 0)
+            {
+                packageGrid.ClearSelection();
+                packageGrid.CurrentCell = packageGrid.Rows[0].Cells[0];
+                packageGrid.Rows[0].Selected = true;
+            }
+            else
+            {
+                suppressVersionEvents = true;
+                versionList.Items.Clear();
+                suppressVersionEvents = false;
+                detailBox.Text = "没有符合当前名称和类型筛选条件的软件包。";
+            }
+        }
+
+        private async Task LoadSelectedPackageAsync()
+        {
+            var item = SelectedCatalogItem();
+            suppressVersionEvents = true;
+            versionList.Items.Clear();
+            if (item != null)
+            {
+                foreach (var version in (item.Versions ?? new string[0]))
+                {
+                    versionList.Items.Add(version, false);
+                }
+                if (versionList.Items.Count > 0)
+                {
+                    versionList.SelectedIndex = 0;
+                }
+            }
+            suppressVersionEvents = false;
+            if (item == null)
+            {
+                detailBox.Text = "请选择一个软件包以查看介绍和精确版本。";
+                return;
+            }
+            await LoadSelectedPackageDetailsAsync();
+        }
+
+        private async Task LoadSelectedPackageDetailsAsync()
+        {
+            var item = SelectedCatalogItem();
+            if (item == null)
+            {
+                return;
+            }
+            var version = versionList.SelectedItem as string ?? item.Version;
+            var requestSerial = ++detailRequestSerial;
+            detailBox.Text = "正在读取 " + item.DisplayName + " " + version + "…";
+            try
+            {
+                CockpitCatalogItem details;
+                if (!previewMode)
+                {
+                    details = await Task.Run(() =>
+                        service.ReadCockpitPackageDetails(item, version));
+                }
+                else
+                {
+                    details = item;
+                }
+                if (requestSerial != detailRequestSerial ||
+                    !ReferenceEquals(item, SelectedCatalogItem()))
+                {
+                    return;
+                }
+                detailBox.Text = FormatDetails(details, version);
+            }
+            catch (Exception ex)
+            {
+                if (requestSerial != detailRequestSerial)
+                {
+                    return;
+                }
+                detailBox.Text =
+                    FormatDetails(item, version) +
+                    Environment.NewLine +
+                    Environment.NewLine +
+                    "官方详情接口暂不可用：" + ex.Message;
+            }
+        }
+
+        private void AddCheckedVersionsToQueue()
+        {
+            var item = SelectedCatalogItem();
+            if (item == null)
+            {
+                report("请先选择在线软件包。", false);
+                return;
+            }
+            var versions = versionList.CheckedItems
+                .Cast<object>()
+                .Select(Convert.ToString)
+                .ToList();
+            if (versions.Count == 0 && versionList.SelectedItem != null)
+            {
+                versions.Add(Convert.ToString(versionList.SelectedItem));
+            }
+            if (versions.Count == 0)
+            {
+                report("请勾选至少一个精确版本。", false);
+                return;
+            }
+            foreach (var version in versions)
+            {
+                if (queue.Any(existing =>
+                    string.Equals(
+                        existing.Identifier,
+                        item.Identifier,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(
+                        existing.Version,
+                        version,
+                        StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+                queue.Add(new CockpitDownloadSelection
+                {
+                    Identifier = item.Identifier,
+                    DisplayName = item.DisplayName,
+                    Version = version,
+                    Type = item.Type,
+                    FileName = BuildVersionFileName(item, version),
+                    Tags = item.Tags,
+                });
+            }
+            RefreshQueueGrid();
+            report("已加入批量下载队列；同一软件包可同时选择多个版本。", true);
+        }
+
+        private async Task DownloadQueueAsync()
+        {
+            if (queue.Count == 0)
+            {
+                report("批量下载队列为空。", false);
+                return;
+            }
+            if (snapshot == null || !snapshot.LoggedIn)
+            {
+                report(
+                    "请先点击“启动并登录”或“浏览器授权”，" +
+                    "完成 KUKA 登录后刷新在线目录。",
+                    false);
+                return;
+            }
+
+            downloadCancellation = new CancellationTokenSource();
+            SetDownloadRunning(true);
+            SetProgress(0);
+            try
+            {
+                var count = queue.Count;
+                var result = await Task.Run(() =>
+                    service.DownloadCockpitPackages(
+                        queue.ToArray(),
+                        delegate(CockpitDownloadItemResult item, int completed, int total)
+                        {
+                            BeginInvoke((Action)delegate
+                            {
+                                SetProgress(Math.Min(
+                                    100,
+                                    total == 0 ? 0 : completed * 100 / total));
+                                progressLabel.Text = completed + " / " + total +
+                                    " · " + item.Version;
+                                UpdateQueueResult(item);
+                            });
+                        },
+                        downloadCancellation.Token));
+                report(
+                    result.Success
+                        ? "批量下载完成：" + result.Completed + " 个版本全部校验通过。"
+                        : "批量下载完成：" + result.Completed + " 个成功，" +
+                          result.Failed + " 个失败。",
+                    result.Success);
+                progressLabel.Text = result.Completed + " / " + count + " 完成";
+            }
+            catch (OperationCanceledException)
+            {
+                progressLabel.Text = "已取消";
+                report("批量下载已取消；已完成的文件仍保留在 Cockpit Downloads。", false);
+            }
+            finally
+            {
+                SetDownloadRunning(false);
+                downloadCancellation.Dispose();
+                downloadCancellation = null;
+            }
+        }
+
+        private void UpdateQueueResult(CockpitDownloadItemResult result)
+        {
+            foreach (DataGridViewRow row in queueGrid.Rows)
+            {
+                var selection = row.Tag as CockpitDownloadSelection;
+                if (selection != null &&
+                    string.Equals(
+                        selection.Identifier,
+                        result.Identifier,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(
+                        selection.Version,
+                        result.Version,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    row.Cells[3].Value = result.Success
+                        ? "已下载 · 哈希/版本通过"
+                        : "失败 · " + result.Message;
+                    row.DefaultCellStyle.ForeColor = result.Success
+                        ? SuccessColor
+                        : WarningColor;
+                    break;
+                }
+            }
+        }
+
+        private void RemoveSelectedQueueItem()
+        {
+            var selected = queueGrid.SelectedRows
+                .Cast<DataGridViewRow>()
+                .Select(row => row.Tag as CockpitDownloadSelection)
+                .Where(item => item != null)
+                .ToList();
+            foreach (var item in selected)
+            {
+                queue.Remove(item);
+            }
+            RefreshQueueGrid();
+        }
+
+        private void RefreshQueueGrid()
+        {
+            queueGrid.Rows.Clear();
+            foreach (var item in queue)
+            {
+                var index = queueGrid.Rows.Add(
+                    item.DisplayName,
+                    item.Version,
+                    item.Type,
+                    "等待下载");
+                queueGrid.Rows[index].Tag = item;
+            }
+        }
+
+        private void SetDownloadRunning(bool running)
+        {
+            refreshButton.Enabled = !running;
+            loginButton.Enabled = !running &&
+                !previewMode &&
+                (snapshot == null || !snapshot.LoggedIn);
+            addButton.Enabled = !running;
+            downloadButton.Enabled =
+                !running &&
+                (previewMode ||
+                 (snapshot != null && snapshot.LoggedIn));
+            cancelButton.Enabled = running;
+            filterBox.Enabled = !running;
+            typeFilterBox.Enabled = !running;
+            packageGrid.Enabled = !running;
+            versionList.Enabled = !running;
+        }
+
+        private void SetProgress(int value)
+        {
+            var normalized = Math.Max(0, Math.Min(100, value));
+            progressFill.Width =
+                progressTrack.ClientSize.Width * normalized / 100;
+        }
+
+        private CockpitCatalogItem SelectedCatalogItem()
+        {
+            return packageGrid.SelectedRows.Count == 0
+                ? null
+                : packageGrid.SelectedRows[0].Tag as CockpitCatalogItem;
+        }
+
+        private static string BuildVersionFileName(
+            CockpitCatalogItem item,
+            string version)
+        {
+            string exactFileName;
+            if (item.FileNamesByVersion.TryGetValue(
+                    version ?? string.Empty,
+                    out exactFileName) &&
+                !string.IsNullOrWhiteSpace(exactFileName))
+            {
+                return exactFileName;
+            }
+            if (!string.IsNullOrWhiteSpace(item.FileName) &&
+                string.Equals(
+                    version,
+                    item.Version,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return item.FileName;
+            }
+            var extension = string.Equals(
+                item.Type,
+                "kop",
+                StringComparison.OrdinalIgnoreCase)
+                ? ".kop"
+                : string.Empty;
+            return (item.Identifier ?? item.DisplayName) + "_" +
+                version + extension;
+        }
+
+        private static string FormatDetails(
+            CockpitCatalogItem item,
+            string version)
+        {
+            var lines = new List<string>
+            {
+                (item.DisplayName ?? item.Identifier) + "  " + version,
+                "类型：" + FormatPackageType(item.Type),
+            };
+            string exactFileName;
+            if (item.FileNamesByVersion.TryGetValue(
+                    version ?? string.Empty,
+                    out exactFileName) &&
+                !string.IsNullOrWhiteSpace(exactFileName))
+            {
+                lines.Add("文件：" + exactFileName);
+            }
+            else if (string.Equals(
+                         version,
+                         item.Version,
+                         StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrWhiteSpace(item.FileName))
+            {
+                lines.Add("文件：" + item.FileName);
+            }
+            if (!string.IsNullOrWhiteSpace(item.UploadedAt))
+            {
+                lines.Add("上传时间：" + item.UploadedAt);
+            }
+            if (item.Tags != null && item.Tags.Length > 0)
+            {
+                lines.Add("标签：" + string.Join("、", item.Tags));
+            }
+            if (!string.IsNullOrWhiteSpace(item.Author))
+            {
+                lines.Add("作者：" + item.Author);
+            }
+            if (!string.IsNullOrWhiteSpace(item.ArticleNumber))
+            {
+                lines.Add("物料号：" + item.ArticleNumber);
+            }
+            if (!string.IsNullOrWhiteSpace(item.Description))
+            {
+                lines.Add(string.Empty);
+                lines.Add(item.Description);
+            }
+            else
+            {
+                lines.Add(string.Empty);
+                lines.Add(
+                    "当前官方索引未提供文字介绍。完成 Cockpit 浏览器授权后刷新，" +
+                    "可继续读取完整介绍、文档与依赖信息。");
+            }
+            if (!string.IsNullOrWhiteSpace(item.ReleaseNotes))
+            {
+                lines.Add(string.Empty);
+                lines.Add("版本说明：" + item.ReleaseNotes);
+            }
+            if (!string.IsNullOrWhiteSpace(item.DocumentationUrl))
+            {
+                lines.Add(string.Empty);
+                lines.Add("文档：" + item.DocumentationUrl);
+            }
+            if (item.Dependencies.Count > 0)
+            {
+                lines.Add(string.Empty);
+                lines.Add("依赖与系统适配：");
+                lines.AddRange(item.Dependencies.Select(
+                    dependency => "  • " + dependency));
+            }
+            else
+            {
+                lines.Add(string.Empty);
+                lines.Add(
+                    "依赖与系统适配：当前数据源未声明；登录 Cockpit 后刷新详情可补全。");
+            }
+            if (!string.IsNullOrWhiteSpace(item.ChecksumSha256))
+            {
+                lines.Add(string.Empty);
+                lines.Add("SHA-256（官方索引）：" + item.ChecksumSha256);
+            }
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        private string SelectedPackageType()
+        {
+            var option = typeFilterBox == null
+                ? null
+                : typeFilterBox.SelectedItem as CatalogTypeOption;
+            return option == null ? string.Empty : option.Value;
+        }
+
+        private static string NormalizeCatalogTypeValue(string value)
+        {
+            return (value ?? string.Empty)
+                .Trim()
+                .Replace("_", string.Empty)
+                .Replace("-", string.Empty)
+                .Replace(" ", string.Empty)
+                .ToLowerInvariant();
+        }
+
+        private static int TypeSortOrder(string value)
+        {
+            switch (NormalizeCatalogTypeValue(value))
+            {
+                case "application": return 0;
+                case "bundle": return 1;
+                case "devicedescription": return 2;
+                case "kop": return 3;
+                case "kip": return 4;
+                case "os": return 5;
+                case "script": return 6;
+                case "swu": return 7;
+                case "vcmx": return 8;
+                default: return 100;
+            }
+        }
+
+        private static string FormatPackageType(string value)
+        {
+            switch (NormalizeCatalogTypeValue(value))
+            {
+                case "application": return "Application";
+                case "bundle": return "Bundle";
+                case "devicedescription": return "Device Description";
+                case "kop": return "KOP";
+                case "kip": return "KIP";
+                case "os": return "OS";
+                case "script": return "Script";
+                case "swu": return "SWU";
+                case "vcmx": return "VCMX";
+                default:
+                    return string.IsNullOrWhiteSpace(value)
+                        ? "未知"
+                        : value.Trim();
+            }
+        }
+
+        private static Panel NewPanel(Color color)
+        {
+            return new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = color,
+            };
+        }
+
+        private static Label NewLabel(
+            string text,
+            float size,
+            FontStyle style,
+            Color color)
+        {
+            return new Label
+            {
+                Text = text,
+                Font = new Font("Microsoft YaHei UI", size, style),
+                ForeColor = color,
+                BackColor = Color.Transparent,
+            };
+        }
+
+        private static Button NewButton(string text, bool accent)
+        {
+            return new Button
+            {
+                Text = text,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = accent
+                    ? OutlineColor
+                    : Color.FromArgb(38, 40, 44),
+                ForeColor = Color.White,
+                FlatAppearance =
+                {
+                    BorderSize = accent ? 0 : 1,
+                    BorderColor = Color.FromArgb(49, 62, 76),
+                },
+                Cursor = Cursors.Hand,
+                Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold),
+            };
+        }
+
+        private static DataGridView NewGrid()
+        {
+            return new DataGridView
+            {
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false,
+                AutoGenerateColumns = false,
+                BackgroundColor = GridColor,
+                BorderStyle = BorderStyle.FixedSingle,
+                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single,
+                ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+                {
+                    BackColor = HeaderColor,
+                    ForeColor = TextColor,
+                    SelectionBackColor = HeaderColor,
+                    SelectionForeColor = TextColor,
+                    Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold),
+                },
+                DefaultCellStyle = new DataGridViewCellStyle
+                {
+                    BackColor = GridColor,
+                    ForeColor = TextColor,
+                    SelectionBackColor = Color.FromArgb(91, 50, 28),
+                    SelectionForeColor = Color.White,
+                    Font = new Font("Microsoft YaHei UI", 8.5F),
+                },
+                EnableHeadersVisualStyles = false,
+                GridColor = Color.FromArgb(42, 54, 68),
+                MultiSelect = false,
+                ReadOnly = true,
+                RowHeadersVisible = false,
+                RowTemplate = { Height = 30 },
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            };
+        }
+
+        private static DataGridViewTextBoxColumn NewTextColumn(
+            string name,
+            string header,
+            int width)
+        {
+            return new DataGridViewTextBoxColumn
+            {
+                Name = name,
+                HeaderText = header,
+                Width = width,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            };
+        }
+    }
+}

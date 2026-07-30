@@ -1,0 +1,20 @@
+﻿{
+    "schemaVersion":  1,
+    "channel":  "stable",
+    "version":  "1.10.0.0",
+    "publishedAtUtc":  "2026-07-30T11:54:54.9400100Z",
+    "releaseUrl":  "https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/tag/v1.10.0.0",
+    "package":  {
+                    "fileName":  "IiqWorksToolbox-1.10.0.0-portable.zip",
+                    "url":  "https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/download/v1.10.0.0/IiqWorksToolbox-1.10.0.0-portable.zip",
+                    "sha256":  "1EA883BE034FFEB1B850DCFE04E5F6791055F112DFC1594E0B2925102D0343AA",
+                    "size":  171334
+                },
+    "targetFramework":  ".NET Framework 4.8",
+    "minimumWindows":  "Windows 10",
+    "notes":  [
+                  "Online repository type filters and complete package details.",
+                  "GitHub updater with two SHA-256 checks and rollback.",
+                  "Preview tests no longer show license warning dialogs."
+              ]
+}
