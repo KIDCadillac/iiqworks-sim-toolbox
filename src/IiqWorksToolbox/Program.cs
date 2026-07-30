@@ -15,6 +15,7 @@ namespace IiqWorksToolbox
         [STAThread]
         private static int Main(string[] args)
         {
+            ConfigureConsoleEncoding();
             try
             {
                 return MainCore(args);
@@ -28,6 +29,29 @@ namespace IiqWorksToolbox
                     ex.GetType().Name + ": " + ex.Message);
                 Console.Error.WriteLine(ex.ToString());
                 return 10;
+            }
+        }
+
+        private static void ConfigureConsoleEncoding()
+        {
+            try
+            {
+                var utf8 = new UTF8Encoding(false);
+                Console.SetOut(new StreamWriter(
+                    Console.OpenStandardOutput(),
+                    utf8)
+                {
+                    AutoFlush = true,
+                });
+                Console.SetError(new StreamWriter(
+                    Console.OpenStandardError(),
+                    utf8)
+                {
+                    AutoFlush = true,
+                });
+            }
+            catch (IOException)
+            {
             }
         }
 
