@@ -369,6 +369,24 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.temp_dir)
 
+    def _assert_same_path(
+        self,
+        actual: str | Path,
+        expected: str | Path,
+    ) -> None:
+        actual_path = Path(actual)
+        expected_path = Path(expected)
+        if actual_path.exists() and expected_path.exists():
+            self.assertTrue(
+                actual_path.samefile(expected_path),
+                f"{actual_path!s} != {expected_path!s}",
+            )
+            return
+        self.assertEqual(
+            os.path.normcase(os.path.realpath(actual_path)),
+            os.path.normcase(os.path.realpath(expected_path)),
+        )
+
     def _run(
         self,
         *arguments: str,
@@ -1031,7 +1049,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertEqual(payload["count"], 1)
-        self.assertEqual(Path(payload["items"][0]["path"]), cache)
+        self._assert_same_path(payload["items"][0]["path"], cache)
         self.assertNotIn("AppLicense", json.dumps(payload))
 
     def test_license_automation_rejects_wrong_password_and_audits(
@@ -1170,8 +1188,8 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             profile["name"]: profile
             for profile in status["profiles"]
         }
-        self.assertEqual(
-            Path(profiles["Alpha"]["filePath"]),
+        self._assert_same_path(
+            profiles["Alpha"]["filePath"],
             self.sim_root / "OptionProfiles" / "Alpha.profile",
         )
         packages = {
@@ -1191,8 +1209,8 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         status = json.loads(result.stdout)
         self.assertEqual(status["repositoryPackageCount"], 3)
-        self.assertEqual(
-            Path(status["repositoryRoot"]),
+        self._assert_same_path(
+            status["repositoryRoot"],
             self.sim_root / ".software-repository",
         )
         packages = {
@@ -1466,8 +1484,8 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertEqual(payload["simVersion"], "1.4")
         self.assertEqual(payload["activeProfile"], "Auto14")
-        self.assertEqual(
-            Path(payload["simRoot"]),
+        self._assert_same_path(
+            payload["simRoot"],
             kuka_user / "iiQWorks.Sim 1.4",
         )
         self.assertEqual(
@@ -1479,12 +1497,9 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             "http://127.0.0.1:25001/api/SoftwareRepoItem",
         )
         self.assertTrue(payload["cockpitServiceFound"])
-        self.assertEqual(
-            Path(payload["cockpitServicePath"]),
-            cockpit_service,
-        )
-        self.assertEqual(
-            Path(payload["repositoryRoot"]),
+        self._assert_same_path(payload["cockpitServicePath"], cockpit_service)
+        self._assert_same_path(
+            payload["repositoryRoot"],
             fake_public / "KUKA" / "iiQWorks" / "OptionPackages",
         )
         self.assertEqual(payload["repositoryPackageCount"], 1)
@@ -1900,10 +1915,13 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
-        self.assertEqual(Path(payload["simRoot"]), manual_user)
-        self.assertEqual(Path(payload["simInstallRoot"]), manual_install)
-        self.assertEqual(Path(payload["activatorPath"]), activator)
-        self.assertEqual(Path(payload["repositoryRoot"]), manual_repository)
+        self._assert_same_path(payload["simRoot"], manual_user)
+        self._assert_same_path(payload["simInstallRoot"], manual_install)
+        self._assert_same_path(payload["activatorPath"], activator)
+        self._assert_same_path(
+            payload["repositoryRoot"],
+            manual_repository,
+        )
         self.assertTrue(payload["simInstalled"])
         self.assertTrue(payload["simUserDataFound"])
         self.assertTrue(payload["activatorFound"])

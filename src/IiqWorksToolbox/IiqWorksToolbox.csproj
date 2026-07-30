@@ -9,6 +9,7 @@
     <AssemblyName>IiqWorksToolbox</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <LangVersion>7.3</LangVersion>
+    <CodePage>65001</CodePage>
     <Deterministic>true</Deterministic>
     <Prefer32Bit>false</Prefer32Bit>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
