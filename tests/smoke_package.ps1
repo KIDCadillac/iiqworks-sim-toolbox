@@ -57,6 +57,36 @@ $automationShortcutName = 'iiQWorks ' + (
     ))
 ) + '.lnk'
 
+function Test-SameFileContent {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $FirstPath,
+        [Parameter(Mandatory = $true)]
+        [string] $SecondPath
+    )
+
+    if (
+        -not (Test-Path -LiteralPath $FirstPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $SecondPath -PathType Leaf)
+    ) {
+        return $false
+    }
+
+    $first = Get-Item -LiteralPath $FirstPath
+    $second = Get-Item -LiteralPath $SecondPath
+    if ($first.Length -ne $second.Length) {
+        return $false
+    }
+
+    $firstHash = (
+        Get-FileHash -LiteralPath $first.FullName -Algorithm SHA256
+    ).Hash
+    $secondHash = (
+        Get-FileHash -LiteralPath $second.FullName -Algorithm SHA256
+    ).Hash
+    return $firstHash -eq $secondHash
+}
+
 try {
     $packageExecutable = Get-Item -LiteralPath (
         Join-Path $resolvedPackageRoot 'IiqWorksToolbox.exe'
@@ -119,11 +149,15 @@ try {
     $automationShortcut = $shell.CreateShortcut(
         (Join-Path $desktopRoot $automationShortcutName)
     )
-    if ($mainShortcut.TargetPath -ne $executable.FullName) {
+    if (-not (Test-SameFileContent `
+        -FirstPath $mainShortcut.TargetPath `
+        -SecondPath $executable.FullName
+    )) {
         throw 'Main shortcut target does not match the installed executable.'
     }
-    if ($automationShortcut.TargetPath -ne (
-        Join-Path $installRoot 'LicenseAutomation.cmd'
+    if (-not (Test-SameFileContent `
+        -FirstPath $automationShortcut.TargetPath `
+        -SecondPath (Join-Path $installRoot 'LicenseAutomation.cmd')
     )) {
         throw 'License automation shortcut target is incorrect.'
     }
