@@ -60,6 +60,23 @@ Copy-Item -LiteralPath (Join-Path $templateRoot 'LicenseAutomation') `
     -Destination (Join-Path $staging 'LicenseAutomation') `
     -Recurse
 
+# Windows PowerShell 5 treats UTF-8 without a BOM as an ANSI file.  Keep every
+# packaged PowerShell entry point unambiguous so Chinese labels and warnings
+# work on English and Chinese Windows installations.
+$utf8WithBom = New-Object System.Text.UTF8Encoding($true)
+Get-ChildItem -LiteralPath $staging -Filter '*.ps1' -File -Recurse |
+    ForEach-Object {
+        $scriptText = [IO.File]::ReadAllText(
+            $_.FullName,
+            [Text.Encoding]::UTF8
+        )
+        [IO.File]::WriteAllText(
+            $_.FullName,
+            $scriptText,
+            $utf8WithBom
+        )
+    }
+
 $manifest = [ordered] @{
     product = 'iiQWorks.Sim Plugin Toolbox'
     version = $version

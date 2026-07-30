@@ -48,6 +48,14 @@ $desktopRoot = Join-Path $scratchRoot 'Desktop'
 $programsRoot = Join-Path $scratchRoot 'Programs'
 New-Item -ItemType Directory -Path $desktopRoot, $programsRoot `
     -Force | Out-Null
+$mainShortcutName = 'iiQWorks ' + (
+    -join ([char[]] @(0x63D2, 0x4EF6, 0x5DE5, 0x5177, 0x7BB1))
+) + '.lnk'
+$automationShortcutName = 'iiQWorks ' + (
+    -join ([char[]] @(
+        0x8BB8, 0x53EF, 0x8BC1, 0x81EA, 0x52A8, 0x5316
+    ))
+) + '.lnk'
 
 try {
     $packageExecutable = Get-Item -LiteralPath (
@@ -56,6 +64,26 @@ try {
     $packageVersion = $packageExecutable.VersionInfo.FileVersion
     if ([string]::IsNullOrWhiteSpace($packageVersion)) {
         throw 'Portable executable does not contain a file version.'
+    }
+
+    foreach ($packageScript in @(
+        Get-ChildItem -LiteralPath $resolvedPackageRoot `
+            -Filter '*.ps1' `
+            -File `
+            -Recurse
+    )) {
+        $scriptBytes = [IO.File]::ReadAllBytes($packageScript.FullName)
+        if (
+            $scriptBytes.Length -lt 3 -or
+            $scriptBytes[0] -ne 0xEF -or
+            $scriptBytes[1] -ne 0xBB -or
+            $scriptBytes[2] -ne 0xBF
+        ) {
+            throw (
+                'Packaged PowerShell script is not UTF-8 with BOM: ' +
+                $packageScript.FullName
+            )
+        }
     }
 
     & (Join-Path $resolvedPackageRoot 'Install.ps1') `
@@ -71,12 +99,12 @@ try {
         (Join-Path $installRoot 'LicenseAutomation.cmd')
         (Join-Path $installRoot `
             'LicenseAutomation\Invoke-IiqWorksLicenseAutomation.ps1')
-        (Join-Path $desktopRoot 'iiQWorks 插件工具箱.lnk')
-        (Join-Path $desktopRoot 'iiQWorks 许可证自动化.lnk')
+        (Join-Path $desktopRoot $mainShortcutName)
+        (Join-Path $desktopRoot $automationShortcutName)
         (Join-Path $programsRoot `
-            'iiQWorks Plugin Toolbox\iiQWorks 插件工具箱.lnk')
+            (Join-Path 'iiQWorks Plugin Toolbox' $mainShortcutName))
         (Join-Path $programsRoot `
-            'iiQWorks Plugin Toolbox\iiQWorks 许可证自动化.lnk')
+            (Join-Path 'iiQWorks Plugin Toolbox' $automationShortcutName))
     )
     foreach ($requiredFile in $requiredFiles) {
         if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
@@ -86,10 +114,10 @@ try {
 
     $shell = New-Object -ComObject WScript.Shell
     $mainShortcut = $shell.CreateShortcut(
-        (Join-Path $desktopRoot 'iiQWorks 插件工具箱.lnk')
+        (Join-Path $desktopRoot $mainShortcutName)
     )
     $automationShortcut = $shell.CreateShortcut(
-        (Join-Path $desktopRoot 'iiQWorks 许可证自动化.lnk')
+        (Join-Path $desktopRoot $automationShortcutName)
     )
     if ($mainShortcut.TargetPath -ne $executable.FullName) {
         throw 'Main shortcut target does not match the installed executable.'

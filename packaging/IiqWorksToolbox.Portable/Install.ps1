@@ -70,6 +70,51 @@ Copy-Item -LiteralPath $automationLauncherSource `
     -Destination $automationLauncherTarget `
     -Force
 
+function New-ToolboxShortcut {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object] $Shell,
+        [Parameter(Mandatory = $true)]
+        [string] $Path,
+        [Parameter(Mandatory = $true)]
+        [string] $TargetPath,
+        [Parameter(Mandatory = $true)]
+        [string] $WorkingDirectory,
+        [Parameter(Mandatory = $true)]
+        [string] $IconLocation,
+        [Parameter(Mandatory = $true)]
+        [string] $Description
+    )
+
+    $shortcutDirectory = [IO.Path]::GetDirectoryName($Path)
+    New-Item -ItemType Directory -Path $shortcutDirectory -Force |
+        Out-Null
+    $temporaryShortcut = Join-Path $shortcutDirectory (
+        'iiqworks-shortcut-' +
+        [Guid]::NewGuid().ToString('N') +
+        '.lnk'
+    )
+    try {
+        $shortcut = $Shell.CreateShortcut($temporaryShortcut)
+        $shortcut.TargetPath = $TargetPath
+        $shortcut.WorkingDirectory = $WorkingDirectory
+        $shortcut.IconLocation = $IconLocation
+        $shortcut.Description = $Description
+        $shortcut.Save()
+
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            Remove-Item -LiteralPath $Path -Force
+        }
+        Move-Item -LiteralPath $temporaryShortcut `
+            -Destination $Path `
+            -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporaryShortcut -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryShortcut -Force
+        }
+    }
+}
+
 $shell = New-Object -ComObject WScript.Shell
 $shortcutName = 'iiQWorks ' + (
     -join ([char[]] @(0x63D2, 0x4EF6, 0x5DE5, 0x5177, 0x7BB1))
@@ -81,12 +126,13 @@ $desktopRoot = if ([string]::IsNullOrWhiteSpace($DesktopOverride)) {
 }
 New-Item -ItemType Directory -Path $desktopRoot -Force | Out-Null
 $desktopShortcut = Join-Path $desktopRoot $shortcutName
-$shortcut = $shell.CreateShortcut($desktopShortcut)
-$shortcut.TargetPath = $target
-$shortcut.WorkingDirectory = $installRoot
-$shortcut.IconLocation = "$target,0"
-$shortcut.Description = 'iiQWorks.Sim license, profile and KOP package toolbox'
-$shortcut.Save()
+New-ToolboxShortcut `
+    -Shell $shell `
+    -Path $desktopShortcut `
+    -TargetPath $target `
+    -WorkingDirectory $installRoot `
+    -IconLocation "$target,0" `
+    -Description 'iiQWorks.Sim license, profile and KOP package toolbox'
 
 $automationShortcutName = 'iiQWorks ' + (
     -join ([char[]] @(
@@ -96,13 +142,13 @@ $automationShortcutName = 'iiQWorks ' + (
 $desktopAutomationShortcut = Join-Path `
     $desktopRoot `
     $automationShortcutName
-$shortcut = $shell.CreateShortcut($desktopAutomationShortcut)
-$shortcut.TargetPath = $automationLauncherTarget
-$shortcut.WorkingDirectory = $installRoot
-$shortcut.IconLocation = "$target,0"
-$shortcut.Description =
-    'iiQWorks.Sim license mode and cache automation'
-$shortcut.Save()
+New-ToolboxShortcut `
+    -Shell $shell `
+    -Path $desktopAutomationShortcut `
+    -TargetPath $automationLauncherTarget `
+    -WorkingDirectory $installRoot `
+    -IconLocation "$target,0" `
+    -Description 'iiQWorks.Sim license mode and cache automation'
 
 $programsRoot = if ([string]::IsNullOrWhiteSpace($ProgramsOverride)) {
     [Environment]::GetFolderPath('Programs')
@@ -112,23 +158,24 @@ $programsRoot = if ([string]::IsNullOrWhiteSpace($ProgramsOverride)) {
 $startMenuRoot = Join-Path $programsRoot 'iiQWorks Plugin Toolbox'
 New-Item -ItemType Directory -Path $startMenuRoot -Force | Out-Null
 $startShortcut = Join-Path $startMenuRoot $shortcutName
-$shortcut = $shell.CreateShortcut($startShortcut)
-$shortcut.TargetPath = $target
-$shortcut.WorkingDirectory = $installRoot
-$shortcut.IconLocation = "$target,0"
-$shortcut.Description = 'iiQWorks.Sim license, profile and KOP package toolbox'
-$shortcut.Save()
+New-ToolboxShortcut `
+    -Shell $shell `
+    -Path $startShortcut `
+    -TargetPath $target `
+    -WorkingDirectory $installRoot `
+    -IconLocation "$target,0" `
+    -Description 'iiQWorks.Sim license, profile and KOP package toolbox'
 
 $startAutomationShortcut = Join-Path `
     $startMenuRoot `
     $automationShortcutName
-$shortcut = $shell.CreateShortcut($startAutomationShortcut)
-$shortcut.TargetPath = $automationLauncherTarget
-$shortcut.WorkingDirectory = $installRoot
-$shortcut.IconLocation = "$target,0"
-$shortcut.Description =
-    'iiQWorks.Sim license mode and cache automation'
-$shortcut.Save()
+New-ToolboxShortcut `
+    -Shell $shell `
+    -Path $startAutomationShortcut `
+    -TargetPath $automationLauncherTarget `
+    -WorkingDirectory $installRoot `
+    -IconLocation "$target,0" `
+    -Description 'iiQWorks.Sim license mode and cache automation'
 
 if (-not $SkipRegistry) {
     $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\IiqWorksToolbox'
