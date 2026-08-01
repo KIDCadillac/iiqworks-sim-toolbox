@@ -53,12 +53,17 @@
     <Compile Include="LicenseAutomation.cs" />
     <Compile Include="LicenseCacheArchive.cs" />
     <Compile Include="ToolboxAuditLog.cs" />
+    <Compile Include="ToolboxTheme.cs" />
+    <Compile Include="DeviceManagerService.cs" />
     <Compile Include="DarkComboBox.cs" />
     <Compile Include="DarkTabControl.cs" />
+    <Compile Include="AboutDialog.cs" />
+    <Compile Include="ProfileManagementDialog.cs" />
     <Compile Include="MainForm.cs" />
     <Compile Include="RepositoryPanel.cs" />
     <Compile Include="OnlineRepositoryPanel.cs" />
     <Compile Include="LicensePanel.cs" />
+    <Compile Include="DeviceManagerPanel.cs" />
     <Compile Include="PathSettingsPanel.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>

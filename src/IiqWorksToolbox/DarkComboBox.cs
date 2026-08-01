@@ -22,7 +22,8 @@ namespace IiqWorksToolbox
             Color surfaceColor,
             Color selectedColor,
             Color textColor,
-            Color mutedColor)
+            Color mutedColor,
+            ComboBoxStyle dropDownStyle = ComboBoxStyle.DropDownList)
         {
             this.surfaceColor = surfaceColor;
             this.selectedColor = selectedColor;
@@ -30,7 +31,7 @@ namespace IiqWorksToolbox
             this.mutedColor = mutedColor;
 
             DrawMode = DrawMode.OwnerDrawFixed;
-            DropDownStyle = ComboBoxStyle.DropDownList;
+            DropDownStyle = dropDownStyle;
             FlatStyle = FlatStyle.Flat;
             BackColor = surfaceColor;
             ForeColor = textColor;

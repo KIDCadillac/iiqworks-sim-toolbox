@@ -400,8 +400,7 @@ namespace IiqWorksToolbox
 
         internal OperationResult SwitchProfile(string profileName, bool dryRun)
         {
-            if (string.IsNullOrWhiteSpace(profileName) ||
-                !Regex.IsMatch(profileName, "^[A-Za-z0-9_.-]+$"))
+            if (!IsSafeProfileName(profileName))
             {
                 return OperationResult.Fail("配置名称不安全或为空。");
             }
@@ -510,6 +509,394 @@ namespace IiqWorksToolbox
                 }
 
                 return OperationResult.Fail("切换失败：" + ex.Message);
+            }
+        }
+
+        internal OperationResult CreateProfile(
+            string profileName,
+            string sourceProfileName,
+            bool dryRun)
+        {
+            if (!IsSafeProfileName(profileName))
+            {
+                return OperationResult.Fail("配置名称不安全或为空。");
+            }
+
+            var profilePath = Path.Combine(
+                paths.ProfilesRoot,
+                profileName + ".profile");
+            if (File.Exists(profilePath))
+            {
+                return OperationResult.Fail("配置已经存在：" + profileName);
+            }
+
+            XmlDocument document;
+            string cloneSourcePath = null;
+            if (string.IsNullOrWhiteSpace(sourceProfileName))
+            {
+                document = new XmlDocument
+                {
+                    PreserveWhitespace = true,
+                };
+                document.LoadXml(
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                    "<OptionProfileConfiguration>" +
+                    "<OptionPackages />" +
+                    "</OptionProfileConfiguration>");
+            }
+            else
+            {
+                if (!IsSafeProfileName(sourceProfileName))
+                {
+                    return OperationResult.Fail("源配置名称不安全或为空。");
+                }
+
+                var sourcePath = Path.Combine(
+                    paths.ProfilesRoot,
+                    sourceProfileName + ".profile");
+                if (!File.Exists(sourcePath))
+                {
+                    return OperationResult.Fail(
+                        "源配置不存在：" + sourceProfileName);
+                }
+
+                try
+                {
+                    document = LoadXml(sourcePath);
+                    cloneSourcePath = sourcePath;
+                }
+                catch (Exception ex)
+                {
+                    return OperationResult.Fail(
+                        "源配置 XML 无效：" + ex.Message);
+                }
+            }
+
+            if (document.SelectSingleNode("/OptionProfileConfiguration") == null)
+            {
+                return OperationResult.Fail(
+                    "配置 XML 缺少 OptionProfileConfiguration 根节点。");
+            }
+
+            var blockers = GetBlockingProcesses();
+            if (blockers.Count > 0)
+            {
+                return OperationResult.Fail(
+                    "检测到仿真相关进程，未创建配置：" +
+                    string.Join("、", blockers));
+            }
+
+            var sourceDescription = string.IsNullOrWhiteSpace(sourceProfileName)
+                ? "空配置"
+                : sourceProfileName + " 的副本";
+            if (dryRun)
+            {
+                return OperationResult.Ok(
+                    "检查通过：可以创建 " + profileName +
+                    "（" + sourceDescription + "）。",
+                    null);
+            }
+
+            try
+            {
+                Directory.CreateDirectory(paths.ProfilesRoot);
+                if (string.IsNullOrWhiteSpace(cloneSourcePath))
+                {
+                    AtomicSave(document, profilePath);
+                }
+                else
+                {
+                    AtomicCopy(cloneSourcePath, profilePath);
+                }
+                var verified = ReadProfiles().FirstOrDefault(item =>
+                    string.Equals(
+                        item.Name,
+                        profileName,
+                        StringComparison.OrdinalIgnoreCase));
+                if (verified == null || !string.IsNullOrWhiteSpace(verified.Error))
+                {
+                    if (File.Exists(profilePath))
+                    {
+                        File.Delete(profilePath);
+                    }
+                    return OperationResult.Fail(
+                        "创建后验证失败，未保留新配置。" +
+                        (verified == null ? string.Empty : " " + verified.Error));
+                }
+
+                return OperationResult.Ok(
+                    "已创建配置 " + profileName +
+                    "（" + sourceDescription + "）。",
+                    null);
+            }
+            catch (Exception ex)
+            {
+                if (File.Exists(profilePath))
+                {
+                    try
+                    {
+                        File.Delete(profilePath);
+                    }
+                    catch
+                    {
+                    }
+                }
+                return OperationResult.Fail("创建配置失败：" + ex.Message);
+            }
+        }
+
+        internal OperationResult RenameProfile(
+            string profileName,
+            string newProfileName,
+            bool dryRun)
+        {
+            if (!IsSafeProfileName(profileName) ||
+                !IsSafeProfileName(newProfileName))
+            {
+                return OperationResult.Fail("配置名称不安全或为空。");
+            }
+            if (string.Equals(
+                profileName,
+                newProfileName,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                return OperationResult.Ok("配置名称没有变化。", null);
+            }
+
+            var profilePath = Path.Combine(
+                paths.ProfilesRoot,
+                profileName + ".profile");
+            var newProfilePath = Path.Combine(
+                paths.ProfilesRoot,
+                newProfileName + ".profile");
+            if (!File.Exists(profilePath))
+            {
+                return OperationResult.Fail("配置不存在：" + profileName);
+            }
+            if (File.Exists(newProfilePath))
+            {
+                return OperationResult.Fail("目标配置已经存在：" + newProfileName);
+            }
+
+            try
+            {
+                LoadXml(profilePath);
+            }
+            catch (Exception ex)
+            {
+                return OperationResult.Fail("配置 XML 无效：" + ex.Message);
+            }
+
+            var blockers = GetBlockingProcesses();
+            if (blockers.Count > 0)
+            {
+                return OperationResult.Fail(
+                    "检测到仿真相关进程，未重命名配置：" +
+                    string.Join("、", blockers));
+            }
+
+            string activeProfile;
+            try
+            {
+                activeProfile = ReadActiveProfile();
+            }
+            catch (Exception ex)
+            {
+                return OperationResult.Fail(ex.Message);
+            }
+            var renamingActive = string.Equals(
+                activeProfile,
+                profileName,
+                StringComparison.OrdinalIgnoreCase);
+            if (dryRun)
+            {
+                return OperationResult.Ok(
+                    "检查通过：可以将 " + profileName +
+                    " 重命名为 " + newProfileName +
+                    (renamingActive ? "，并同步活动配置指针。" : "。"),
+                    null);
+            }
+
+            var backupDirectory = Path.Combine(
+                paths.BackupRoot,
+                "KopProfiles",
+                paths.SimVersion,
+                "ProfileChanges");
+            var stamp = DateTime.Now.ToString(
+                "yyyyMMdd-HHmmss-fff",
+                CultureInfo.InvariantCulture);
+            string profileBackup = null;
+            string configBackup = null;
+            try
+            {
+                Directory.CreateDirectory(backupDirectory);
+                profileBackup = Path.Combine(
+                    backupDirectory,
+                    profileName + "." + stamp + ".profile.bak");
+                File.Copy(profilePath, profileBackup, false);
+
+                if (renamingActive)
+                {
+                    configBackup = Path.Combine(
+                        backupDirectory,
+                        "app.config.pre-rename." + stamp + ".bak");
+                    File.Copy(paths.AppConfigPath, configBackup, false);
+                }
+
+                File.Move(profilePath, newProfilePath);
+                if (renamingActive)
+                {
+                    var document = LoadXml(paths.AppConfigPath);
+                    var node = document.SelectSingleNode(
+                        "//OptionPackageHandlingConfigurationSection/OptionProfile");
+                    var attribute = node == null || node.Attributes == null
+                        ? null
+                        : node.Attributes["ProfileName"];
+                    if (attribute == null)
+                    {
+                        throw new InvalidDataException(
+                            "用户配置中缺少 ProfileName 属性。");
+                    }
+                    attribute.Value = newProfileName;
+                    AtomicSave(document, paths.AppConfigPath);
+                }
+
+                LoadXml(newProfilePath);
+                if (File.Exists(profilePath) ||
+                    !File.Exists(newProfilePath) ||
+                    (renamingActive && !string.Equals(
+                        ReadActiveProfile(),
+                        newProfileName,
+                        StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new IOException("重命名后验证失败。");
+                }
+
+                return OperationResult.Ok(
+                    "已将配置 " + profileName +
+                    " 重命名为 " + newProfileName +
+                    (renamingActive ? "，活动配置指针已同步。" : "。"),
+                    profileBackup);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    if (File.Exists(newProfilePath) && !File.Exists(profilePath))
+                    {
+                        File.Move(newProfilePath, profilePath);
+                    }
+                    else if (!File.Exists(profilePath) &&
+                        !string.IsNullOrWhiteSpace(profileBackup) &&
+                        File.Exists(profileBackup))
+                    {
+                        File.Copy(profileBackup, profilePath, true);
+                    }
+                    if (renamingActive &&
+                        !string.IsNullOrWhiteSpace(configBackup) &&
+                        File.Exists(configBackup))
+                    {
+                        File.Copy(configBackup, paths.AppConfigPath, true);
+                    }
+                }
+                catch
+                {
+                }
+                return OperationResult.Fail(
+                    "重命名配置失败，已尝试恢复：" + ex.Message);
+            }
+        }
+
+        internal OperationResult DeleteProfile(string profileName, bool dryRun)
+        {
+            if (!IsSafeProfileName(profileName))
+            {
+                return OperationResult.Fail("配置名称不安全或为空。");
+            }
+
+            var profilePath = Path.Combine(
+                paths.ProfilesRoot,
+                profileName + ".profile");
+            if (!File.Exists(profilePath))
+            {
+                return OperationResult.Fail("配置不存在：" + profileName);
+            }
+
+            string activeProfile;
+            try
+            {
+                activeProfile = ReadActiveProfile();
+                LoadXml(profilePath);
+            }
+            catch (Exception ex)
+            {
+                return OperationResult.Fail(ex.Message);
+            }
+            if (string.Equals(
+                activeProfile,
+                profileName,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                return OperationResult.Fail(
+                    "不能删除当前活动配置，请先切换到其他配置。");
+            }
+
+            var blockers = GetBlockingProcesses();
+            if (blockers.Count > 0)
+            {
+                return OperationResult.Fail(
+                    "检测到仿真相关进程，未删除配置：" +
+                    string.Join("、", blockers));
+            }
+            if (dryRun)
+            {
+                return OperationResult.Ok(
+                    "检查通过：可以删除配置 " + profileName +
+                    "；删除前会创建备份。",
+                    null);
+            }
+
+            var backupDirectory = Path.Combine(
+                paths.BackupRoot,
+                "KopProfiles",
+                paths.SimVersion,
+                "DeletedProfiles");
+            string backupPath = null;
+            try
+            {
+                Directory.CreateDirectory(backupDirectory);
+                backupPath = Path.Combine(
+                    backupDirectory,
+                    profileName + "." + DateTime.Now.ToString(
+                        "yyyyMMdd-HHmmss-fff",
+                        CultureInfo.InvariantCulture) + ".profile.bak");
+                File.Copy(profilePath, backupPath, false);
+                File.Delete(profilePath);
+                if (File.Exists(profilePath))
+                {
+                    throw new IOException("删除后验证失败。");
+                }
+
+                return OperationResult.Ok(
+                    "已删除配置 " + profileName + "，备份已保留。",
+                    backupPath);
+            }
+            catch (Exception ex)
+            {
+                if (!File.Exists(profilePath) &&
+                    !string.IsNullOrWhiteSpace(backupPath) &&
+                    File.Exists(backupPath))
+                {
+                    try
+                    {
+                        File.Copy(backupPath, profilePath, true);
+                    }
+                    catch
+                    {
+                    }
+                }
+                return OperationResult.Fail(
+                    "删除配置失败，已尝试恢复：" + ex.Message);
             }
         }
 
@@ -1277,6 +1664,12 @@ namespace IiqWorksToolbox
             return document;
         }
 
+        private static bool IsSafeProfileName(string profileName)
+        {
+            return !string.IsNullOrWhiteSpace(profileName) &&
+                Regex.IsMatch(profileName, "^[A-Za-z0-9_.-]+$");
+        }
+
         private static void AtomicSave(XmlDocument document, string destination)
         {
             var directory = Path.GetDirectoryName(destination);
@@ -1302,7 +1695,47 @@ namespace IiqWorksToolbox
                     document.Save(writer);
                 }
 
-                File.Replace(temporary, destination, null);
+                if (File.Exists(destination))
+                {
+                    File.Replace(temporary, destination, null);
+                }
+                else
+                {
+                    File.Move(temporary, destination);
+                }
+            }
+            finally
+            {
+                if (File.Exists(temporary))
+                {
+                    File.Delete(temporary);
+                }
+            }
+        }
+
+        private static void AtomicCopy(string source, string destination)
+        {
+            var directory = Path.GetDirectoryName(destination);
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                throw new InvalidOperationException("目标目录无效。");
+            }
+
+            var temporary = Path.Combine(
+                directory,
+                "." + Path.GetFileName(destination) + "." +
+                Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                File.Copy(source, temporary, false);
+                if (File.Exists(destination))
+                {
+                    File.Replace(temporary, destination, null);
+                }
+                else
+                {
+                    File.Move(temporary, destination);
+                }
             }
             finally
             {

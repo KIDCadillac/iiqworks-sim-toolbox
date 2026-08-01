@@ -82,7 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release.ps1
 
 ## 维护与支持
 
-梁晁旭 · chaoxu.liang@kuka.com
+chaoxu.liang@kuka.com
 
 ## 许可
 

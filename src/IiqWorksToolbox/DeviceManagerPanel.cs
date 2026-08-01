@@ -1,0 +1,1608 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace IiqWorksToolbox
+{
+    internal sealed class DeviceManagerPanel : UserControl
+    {
+        private sealed class CapabilityEntry
+        {
+            internal string Area { get; set; }
+            internal string Capability { get; set; }
+            internal string Risk { get; set; }
+            internal string State { get; set; }
+            internal string Note { get; set; }
+        }
+
+        private sealed class ControllerInstanceChoice
+        {
+            internal DeviceManagerControllerInstance Instance { get; set; }
+            internal string Label { get; set; }
+
+            public override string ToString()
+            {
+                return Label ?? string.Empty;
+            }
+        }
+
+        private readonly DeviceManagerService service;
+        private readonly DeviceManagerSelectionState selectionState;
+        private readonly Action<string, bool> report;
+        private readonly Label installStateLabel;
+        private readonly Label trayStateLabel;
+        private readonly Label pathLabel;
+        private readonly Label connectionStepLabel;
+        private readonly DarkComboBox addressBox;
+        private readonly DarkComboBox controllerInstanceBox;
+        private readonly DarkComboBox usernameBox;
+        private readonly TextBox passwordBox;
+        private readonly Button openConsoleButton;
+        private readonly Button discoverButton;
+        private readonly Button loadInstancesButton;
+        private readonly Button loadUsersButton;
+        private readonly DarkTabControl sections;
+        private TextBox overviewOutput;
+        private TextBox reportOutput;
+        private TextBox storageBox;
+        private TextBox reportInstanceBox;
+        private TextBox reportNamesBox;
+        private TextBox destinationBox;
+        private CheckBox performanceLogsBox;
+        private CheckBox dumpsBox;
+        private DataGridView capabilityGrid;
+        private readonly List<Button> actionButtons;
+        private Button queryInstancesButton;
+        private Button realtimeButton;
+        private Button showReportsButton;
+        private Button createReportButton;
+        private Button downloadReportsButton;
+        private DeviceManagerStatus currentStatus;
+        private bool busy;
+        private bool updatingSelectionControls;
+
+        internal DeviceManagerPanel(Action<string, bool> report)
+        {
+            this.report = report;
+            service = new DeviceManagerService();
+            selectionState = new DeviceManagerSelectionState();
+            actionButtons = new List<Button>();
+
+            Dock = DockStyle.Fill;
+            BackColor = ToolboxTheme.Window;
+            Padding = new Padding(0);
+
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = ToolboxTheme.Window,
+                ColumnCount = 1,
+                RowCount = 3,
+                Padding = new Padding(0),
+                Margin = new Padding(0),
+            };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 82));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            Controls.Add(root);
+
+            var header = NewPanel(ToolboxTheme.Card);
+            header.Padding = new Padding(20, 12, 20, 10);
+            root.Controls.Add(header, 0, 0);
+
+            var title = NewLabel(
+                "KUKA.DeviceManager 设备诊断",
+                11F,
+                FontStyle.Bold,
+                ToolboxTheme.Text);
+            title.Location = new Point(20, 12);
+            title.AutoSize = true;
+            header.Controls.Add(title);
+
+            installStateLabel = NewLabel(
+                "正在检测官方控制台…",
+                8.4F,
+                FontStyle.Regular,
+                ToolboxTheme.Muted);
+            installStateLabel.Location = new Point(20, 43);
+            installStateLabel.AutoSize = true;
+            header.Controls.Add(installStateLabel);
+
+            trayStateLabel = NewLabel(
+                string.Empty,
+                8.4F,
+                FontStyle.Bold,
+                ToolboxTheme.Muted);
+            trayStateLabel.Location = new Point(430, 43);
+            trayStateLabel.AutoSize = true;
+            header.Controls.Add(trayStateLabel);
+
+            openConsoleButton = NewButton("打开官方控制台", false);
+            openConsoleButton.Size = new Size(150, 38);
+            openConsoleButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            openConsoleButton.Location = new Point(710, 18);
+            openConsoleButton.Click += delegate
+            {
+                var result = service.OpenOfficialConsole();
+                Report(result.Message, result.Success);
+                RefreshStatus();
+            };
+            header.Controls.Add(openConsoleButton);
+
+            var refreshButton = NewButton("刷新状态", true);
+            refreshButton.Size = new Size(112, 38);
+            refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            refreshButton.Location = new Point(870, 18);
+            refreshButton.Click += delegate { RefreshStatus(); };
+            header.Controls.Add(refreshButton);
+            header.Resize += delegate
+            {
+                refreshButton.Left = Math.Max(
+                    520,
+                    header.ClientSize.Width - refreshButton.Width - 20);
+                openConsoleButton.Left =
+                    refreshButton.Left - openConsoleButton.Width - 10;
+            };
+
+            var connectionCard = NewPanel(ToolboxTheme.Card);
+            connectionCard.Padding = new Padding(20, 10, 20, 10);
+            root.Controls.Add(connectionCard, 0, 1);
+
+            var connectionTitle = NewLabel(
+                "目标设备连接",
+                9.2F,
+                FontStyle.Bold,
+                ToolboxTheme.Text);
+            connectionTitle.Location = new Point(20, 10);
+            connectionTitle.AutoSize = true;
+            connectionCard.Controls.Add(connectionTitle);
+
+            addressBox = NewSelectionCombo();
+            addressBox.Location = new Point(76, 38);
+            addressBox.Size = new Size(194, 30);
+            connectionCard.Controls.Add(addressBox);
+            connectionCard.Controls.Add(NewFieldLabel(
+                "地址",
+                new Point(20, 44)));
+
+            discoverButton = NewButton("搜索设备", false);
+            discoverButton.Location = new Point(278, 37);
+            discoverButton.Size = new Size(112, 32);
+            discoverButton.Click += delegate { DiscoverDevices(true); };
+            connectionCard.Controls.Add(discoverButton);
+
+            controllerInstanceBox = NewSelectionCombo();
+            controllerInstanceBox.Location = new Point(468, 38);
+            controllerInstanceBox.Size = new Size(320, 30);
+            connectionCard.Controls.Add(controllerInstanceBox);
+            connectionCard.Controls.Add(NewFieldLabel(
+                "实例",
+                new Point(410, 44)));
+
+            loadInstancesButton = NewButton("读取实例", false);
+            loadInstancesButton.Location = new Point(796, 37);
+            loadInstancesButton.Size = new Size(112, 32);
+            loadInstancesButton.Click += async delegate
+            {
+                await LoadInstancesAsync();
+            };
+            connectionCard.Controls.Add(loadInstancesButton);
+
+            usernameBox = NewSelectionCombo();
+            usernameBox.Location = new Point(76, 78);
+            usernameBox.Size = new Size(194, 30);
+            connectionCard.Controls.Add(usernameBox);
+            connectionCard.Controls.Add(NewFieldLabel(
+                "用户名",
+                new Point(20, 84)));
+
+            loadUsersButton = NewButton("读取用户", false);
+            loadUsersButton.Location = new Point(278, 77);
+            loadUsersButton.Size = new Size(112, 32);
+            loadUsersButton.Click += async delegate
+            {
+                await LoadUsersAsync();
+            };
+            connectionCard.Controls.Add(loadUsersButton);
+
+            passwordBox = NewInput(string.Empty);
+            passwordBox.Location = new Point(490, 78);
+            passwordBox.Size = new Size(230, 30);
+            passwordBox.UseSystemPasswordChar = true;
+            connectionCard.Controls.Add(passwordBox);
+            connectionCard.Controls.Add(NewFieldLabel(
+                "设备密码",
+                new Point(410, 84)));
+
+            connectionStepLabel = NewLabel(
+                "步骤：选择主机 → 读取并选择实例 → 读取并选择用户 → 输入密码",
+                8.2F,
+                FontStyle.Bold,
+                ToolboxTheme.Accent);
+            connectionStepLabel.Location = new Point(20, 119);
+            connectionStepLabel.AutoSize = true;
+            connectionCard.Controls.Add(connectionStepLabel);
+
+            var connectionHint = NewLabel(
+                "本机 localhost:5018 映射为 CLI *；连接信息只保留在当前窗口内。",
+                8F,
+                FontStyle.Regular,
+                ToolboxTheme.Muted);
+            connectionHint.Location = new Point(20, 149);
+            connectionHint.AutoSize = true;
+            connectionCard.Controls.Add(connectionHint);
+
+            pathLabel = NewLabel(
+                string.Empty,
+                8F,
+                FontStyle.Regular,
+                ToolboxTheme.Muted);
+            pathLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            pathLabel.TextAlign = ContentAlignment.MiddleRight;
+            pathLabel.Size = new Size(360, 24);
+            pathLabel.Location = new Point(620, 145);
+            connectionCard.Controls.Add(pathLabel);
+            connectionCard.Resize += delegate
+            {
+                pathLabel.Left = Math.Max(
+                    620,
+                    connectionCard.ClientSize.Width - pathLabel.Width - 20);
+            };
+
+            addressBox.SelectedIndexChanged += delegate
+            {
+                if (updatingSelectionControls)
+                {
+                    return;
+                }
+                selectionState.SelectHost(SelectedControllerHost());
+                ClearInstancesAndDownstream();
+                UpdateConnectionControlState();
+            };
+            controllerInstanceBox.SelectedIndexChanged += delegate
+            {
+                if (updatingSelectionControls)
+                {
+                    return;
+                }
+                if (!selectionState.SelectInstance(
+                    SelectedControllerInstance()))
+                {
+                    selectionState.SelectInstance(null);
+                }
+                ClearUsersAndSecret();
+                UpdateReportInstanceSummary();
+                UpdateConnectionControlState();
+            };
+            usernameBox.SelectedIndexChanged += delegate
+            {
+                if (updatingSelectionControls)
+                {
+                    return;
+                }
+                if (!selectionState.SelectUser(SelectedInstanceUser()))
+                {
+                    selectionState.SelectUser(null);
+                }
+                passwordBox.Clear();
+                UpdateConnectionControlState();
+            };
+
+            sections = new DarkTabControl(
+                ToolboxTheme.Window,
+                ToolboxTheme.Surface,
+                ToolboxTheme.Card,
+                ToolboxTheme.Text,
+                ToolboxTheme.Muted,
+                ToolboxTheme.Accent)
+            {
+                Dock = DockStyle.Fill,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    9F,
+                    FontStyle.Bold),
+                ItemSize = new Size(174, 38),
+                Padding = new Point(18, 6),
+            };
+            root.Controls.Add(sections, 0, 2);
+
+            var overviewTab = NewTab("设备概览");
+            var reportsTab = NewTab("诊断报告");
+            var capabilitiesTab = NewTab("功能与风险");
+            sections.TabPages.Add(overviewTab);
+            sections.TabPages.Add(reportsTab);
+            sections.TabPages.Add(capabilitiesTab);
+
+            overviewOutput = BuildOverviewPage(overviewTab);
+            reportOutput = BuildReportsPage(reportsTab);
+            capabilityGrid = BuildCapabilitiesPage(capabilitiesTab);
+
+            RefreshStatus();
+            DiscoverDevices(false);
+            LoadCapabilities();
+        }
+
+        internal void ShowSection(int index)
+        {
+            if (index < 0 || index >= sections.TabPages.Count)
+            {
+                index = 0;
+            }
+            sections.SelectedIndex = index;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                passwordBox.Clear();
+            }
+            base.Dispose(disposing);
+        }
+
+        private TextBox BuildOverviewPage(TabPage page)
+        {
+            var layout = NewPageLayout(3);
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            page.Controls.Add(layout);
+
+            var intro = NewPanel(ToolboxTheme.Card);
+            intro.Padding = new Padding(20, 10, 20, 8);
+            layout.Controls.Add(intro, 0, 0);
+
+            var heading = NewLabel(
+                "实例与实时状态",
+                10F,
+                FontStyle.Bold,
+                ToolboxTheme.Text);
+            heading.Location = new Point(20, 10);
+            heading.AutoSize = true;
+            intro.Controls.Add(heading);
+
+            var text = NewLabel(
+                "只读查询，不会启动、停止、删除或修改控制器实例。",
+                8.3F,
+                FontStyle.Regular,
+                ToolboxTheme.Muted);
+            text.Location = new Point(20, 38);
+            text.AutoSize = true;
+            intro.Controls.Add(text);
+
+            var actions = NewPanel(ToolboxTheme.Window);
+            actions.Padding = new Padding(0, 4, 0, 4);
+            layout.Controls.Add(actions, 0, 1);
+
+            queryInstancesButton = NewButton("读取实例列表", true);
+            queryInstancesButton.Location = new Point(0, 4);
+            queryInstancesButton.Size = new Size(148, 36);
+            queryInstancesButton.Click += async delegate
+            {
+                await LoadInstancesAsync();
+            };
+            actions.Controls.Add(queryInstancesButton);
+            actionButtons.Add(queryInstancesButton);
+
+            realtimeButton = NewButton("读取实时实例", false);
+            realtimeButton.Location = new Point(158, 4);
+            realtimeButton.Size = new Size(148, 36);
+            realtimeButton.Click += async delegate
+            {
+                await RunOverviewCommandAsync(true);
+            };
+            actions.Controls.Add(realtimeButton);
+            actionButtons.Add(realtimeButton);
+
+            var clearButton = NewButton("清空输出", false);
+            clearButton.Location = new Point(316, 4);
+            clearButton.Size = new Size(112, 36);
+            clearButton.Click += delegate { overviewOutput.Clear(); };
+            actions.Controls.Add(clearButton);
+
+            var output = NewOutput();
+            output.Text =
+                "点击“读取实例列表”查看本机或目标设备中的控制器实例。\r\n" +
+                "工具箱通过 kdmc.exe 的正式命令行接口读取，不模拟键盘或鼠标。";
+            layout.Controls.Add(output, 0, 2);
+            return output;
+        }
+
+        private TextBox BuildReportsPage(TabPage page)
+        {
+            var layout = NewPageLayout(3);
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 174));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            page.Controls.Add(layout);
+
+            var formCard = NewPanel(ToolboxTheme.Card);
+            formCard.Padding = new Padding(20, 12, 20, 10);
+            layout.Controls.Add(formCard, 0, 0);
+
+            var heading = NewLabel(
+                "创建、读取和下载诊断报告",
+                10F,
+                FontStyle.Bold,
+                ToolboxTheme.Text);
+            heading.Location = new Point(20, 10);
+            heading.AutoSize = true;
+            formCard.Controls.Add(heading);
+
+            storageBox = NewInput("KUKA-DATA");
+            storageBox.Location = new Point(112, 44);
+            storageBox.Size = new Size(176, 29);
+            formCard.Controls.Add(storageBox);
+            formCard.Controls.Add(NewFieldLabel(
+                "存储区",
+                new Point(20, 48)));
+
+            reportInstanceBox = NewInput(string.Empty);
+            reportInstanceBox.Location = new Point(410, 44);
+            reportInstanceBox.Size = new Size(250, 29);
+            reportInstanceBox.ReadOnly = true;
+            formCard.Controls.Add(reportInstanceBox);
+            formCard.Controls.Add(NewFieldLabel(
+                "所选实例",
+                new Point(318, 48)));
+
+            reportNamesBox = NewInput(string.Empty);
+            reportNamesBox.Location = new Point(780, 44);
+            reportNamesBox.Size = new Size(230, 29);
+            formCard.Controls.Add(reportNamesBox);
+            formCard.Controls.Add(NewFieldLabel(
+                "报告名",
+                new Point(688, 48)));
+
+            destinationBox = NewInput(service.DefaultDownloadDirectory());
+            destinationBox.Location = new Point(112, 86);
+            destinationBox.Size = new Size(548, 29);
+            formCard.Controls.Add(destinationBox);
+            formCard.Controls.Add(NewFieldLabel(
+                "保存目录",
+                new Point(20, 90)));
+
+            var browseButton = NewButton("选择目录", false);
+            browseButton.Location = new Point(670, 85);
+            browseButton.Size = new Size(102, 31);
+            browseButton.Click += delegate { ChooseDestination(); };
+            formCard.Controls.Add(browseButton);
+
+            var openFolderButton = NewButton("打开目录", false);
+            openFolderButton.Location = new Point(782, 85);
+            openFolderButton.Size = new Size(102, 31);
+            openFolderButton.Click += delegate { OpenDestination(); };
+            formCard.Controls.Add(openFolderButton);
+
+            performanceLogsBox = NewCheckBox("包含性能日志");
+            performanceLogsBox.Location = new Point(20, 132);
+            formCard.Controls.Add(performanceLogsBox);
+
+            dumpsBox = NewCheckBox("包含转储文件");
+            dumpsBox.Location = new Point(166, 132);
+            formCard.Controls.Add(dumpsBox);
+
+            var hint = NewLabel(
+                "报告操作将在实例用户认证完成后接入；当前页不会创建或下载诊断包。",
+                8F,
+                FontStyle.Regular,
+                Color.FromArgb(245, 190, 67));
+            hint.Location = new Point(318, 133);
+            hint.AutoSize = true;
+            formCard.Controls.Add(hint);
+
+            var actions = NewPanel(ToolboxTheme.Window);
+            actions.Padding = new Padding(0, 5, 0, 5);
+            layout.Controls.Add(actions, 0, 1);
+
+            showReportsButton = NewButton("读取报告列表", false);
+            showReportsButton.Location = new Point(0, 5);
+            showReportsButton.Size = new Size(148, 36);
+            showReportsButton.Click += async delegate
+            {
+                await ShowReportsAsync();
+            };
+            actions.Controls.Add(showReportsButton);
+            actionButtons.Add(showReportsButton);
+
+            createReportButton = NewButton("创建并下载诊断包", true);
+            createReportButton.Location = new Point(158, 5);
+            createReportButton.Size = new Size(184, 36);
+            createReportButton.Click += async delegate
+            {
+                await CreateReportAsync();
+            };
+            actions.Controls.Add(createReportButton);
+            actionButtons.Add(createReportButton);
+
+            downloadReportsButton = NewButton("下载指定报告", false);
+            downloadReportsButton.Location = new Point(352, 5);
+            downloadReportsButton.Size = new Size(158, 36);
+            downloadReportsButton.Click += async delegate
+            {
+                await DownloadReportsAsync();
+            };
+            actions.Controls.Add(downloadReportsButton);
+            actionButtons.Add(downloadReportsButton);
+
+            var clearButton = NewButton("清空输出", false);
+            clearButton.Location = new Point(520, 5);
+            clearButton.Size = new Size(112, 36);
+            clearButton.Click += delegate { reportOutput.Clear(); };
+            actions.Controls.Add(clearButton);
+
+            var output = NewOutput();
+            output.Text =
+                "报告创建、列表和下载将在下一轮凭据认证切片中接入。\r\n" +
+                "当前所选实例仅用于确认目标；用户名和密码不会保存或写入日志。";
+            layout.Controls.Add(output, 0, 2);
+            return output;
+        }
+
+        private DataGridView BuildCapabilitiesPage(TabPage page)
+        {
+            var layout = NewPageLayout(2);
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            page.Controls.Add(layout);
+
+            var header = NewPanel(ToolboxTheme.Card);
+            header.Padding = new Padding(20, 10, 20, 8);
+            layout.Controls.Add(header, 0, 0);
+
+            var heading = NewLabel(
+                "控制台能力清单与接入边界",
+                10F,
+                FontStyle.Bold,
+                ToolboxTheme.Text);
+            heading.Location = new Point(20, 10);
+            heading.AutoSize = true;
+            header.Controls.Add(heading);
+
+            var hint = NewLabel(
+                "绿色只读能力可直接使用；橙色能力需安全确认；红色能力不会做成无保护的一键按钮。",
+                8.3F,
+                FontStyle.Regular,
+                ToolboxTheme.Muted);
+            hint.Location = new Point(20, 40);
+            hint.AutoSize = true;
+            header.Controls.Add(hint);
+
+            var grid = NewGrid();
+            grid.Columns.Add(NewTextColumn(
+                "Area",
+                "模块",
+                150));
+            grid.Columns.Add(NewTextColumn(
+                "Capability",
+                "能力",
+                265));
+            grid.Columns.Add(NewTextColumn(
+                "Risk",
+                "风险",
+                110));
+            grid.Columns.Add(NewTextColumn(
+                "State",
+                "接入状态",
+                130));
+            var noteColumn = NewTextColumn(
+                "Note",
+                "说明",
+                460);
+            noteColumn.AutoSizeMode =
+                DataGridViewAutoSizeColumnMode.Fill;
+            grid.Columns.Add(noteColumn);
+            grid.CellFormatting += CapabilityGridCellFormatting;
+            layout.Controls.Add(grid, 0, 1);
+            return grid;
+        }
+
+        private async Task LoadInstancesAsync()
+        {
+            if (busy || !EnsureDependencyAvailable())
+            {
+                return;
+            }
+
+            var requestedHost = SelectedControllerHost();
+            if (requestedHost == null)
+            {
+                Report(
+                    "请先从 Controller Manager 主机列表中选择目标。",
+                    false);
+                return;
+            }
+            if (!selectionState.IsCurrentHost(requestedHost))
+            {
+                selectionState.SelectHost(requestedHost);
+            }
+            ClearInstancesAndDownstream();
+            SetBusy(true, "正在读取控制器实例…");
+            var shouldOpenInstances = false;
+            try
+            {
+                var result = await service.QueryControllerInstancesAsync(
+                    requestedHost);
+                if (IsDisposed || Disposing ||
+                    !selectionState.IsCurrentHost(requestedHost))
+                {
+                    return;
+                }
+
+                updatingSelectionControls = true;
+                try
+                {
+                    controllerInstanceBox.Items.Clear();
+                    if (result.Success)
+                    {
+                        var ordinal = 1;
+                        foreach (var instance in result.Instances)
+                        {
+                            controllerInstanceBox.Items.Add(
+                                new ControllerInstanceChoice
+                                {
+                                    Instance = instance,
+                                    Label = BuildControllerChoiceLabel(
+                                        instance,
+                                        ordinal++),
+                                });
+                        }
+                    }
+                    controllerInstanceBox.SelectedIndex = -1;
+                    shouldOpenInstances = result.Success &&
+                        result.Instances.Count > 0;
+                }
+                finally
+                {
+                    updatingSelectionControls = false;
+                }
+                SetControllerQueryOutput(overviewOutput, result);
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    SetBusy(false, null);
+                }
+            }
+            if (shouldOpenInstances)
+            {
+                controllerInstanceBox.DroppedDown = true;
+            }
+        }
+
+        private async Task RunOverviewCommandAsync(bool realtime)
+        {
+            if (busy || !EnsureDependencyAvailable())
+            {
+                return;
+            }
+
+            var connection = realtime ? CreateConnection() : null;
+            var host = realtime ? null : SelectedControllerHost();
+            if (!realtime && host == null)
+            {
+                Report(
+                    "请先从 Controller Manager 主机列表中选择目标。",
+                    false);
+                return;
+            }
+            SetBusy(true, realtime
+                ? "正在读取实时实例…"
+                : "正在读取控制器实例…");
+            try
+            {
+                if (realtime)
+                {
+                    SetCommandOutput(
+                        overviewOutput,
+                        await service.QueryRealtimeAsync(connection));
+                }
+                else
+                {
+                    SetControllerQueryOutput(
+                        overviewOutput,
+                        await service.QueryControllerInstancesAsync(host));
+                }
+            }
+            finally
+            {
+                if (connection != null)
+                {
+                    connection.ClearSecret();
+                }
+                SetBusy(false, null);
+            }
+        }
+
+        private async Task ShowReportsAsync()
+        {
+            if (busy || !EnsureDependencyAvailable())
+            {
+                return;
+            }
+
+            var connection = CreateConnection();
+            SetBusy(true, "正在读取诊断报告列表…");
+            try
+            {
+                var result = await service.ShowReportsAsync(connection);
+                SetCommandOutput(reportOutput, result);
+            }
+            finally
+            {
+                connection.ClearSecret();
+                SetBusy(false, null);
+            }
+        }
+
+        private async Task CreateReportAsync()
+        {
+            if (busy ||
+                !EnsureDependencyAvailable() ||
+                !ValidateDestination())
+            {
+                return;
+            }
+
+            var request = CreateReportRequest();
+            SetBusy(true, "正在创建并下载诊断包，这可能需要几分钟…");
+            try
+            {
+                var result = await service.CreateReportAsync(request);
+                SetCommandOutput(reportOutput, result);
+                if (result.Success)
+                {
+                    Report(
+                        "诊断包创建完成，已保存到所选目录。",
+                        true);
+                }
+            }
+            finally
+            {
+                request.Connection.ClearSecret();
+                SetBusy(false, null);
+            }
+        }
+
+        private async Task DownloadReportsAsync()
+        {
+            if (busy ||
+                !EnsureDependencyAvailable() ||
+                !ValidateDestination())
+            {
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(reportNamesBox.Text))
+            {
+                Report("请先填写要下载的报告名。", false);
+                return;
+            }
+
+            var request = CreateReportRequest();
+            SetBusy(true, "正在下载指定诊断报告…");
+            try
+            {
+                var result = await service.DownloadReportsAsync(request);
+                SetCommandOutput(reportOutput, result);
+                if (result.Success)
+                {
+                    Report(
+                        "诊断报告下载完成，已保存到所选目录。",
+                        true);
+                }
+            }
+            finally
+            {
+                request.Connection.ClearSecret();
+                SetBusy(false, null);
+            }
+        }
+
+        private DeviceManagerConnection CreateConnection()
+        {
+            var instance = SelectedControllerInstance();
+            var user = SelectedInstanceUser();
+            return new DeviceManagerConnection
+            {
+                Address = instance != null && instance.Host != null
+                    ? instance.Host.CliAddress
+                    : SelectedCliAddress(),
+                Username = user == null ? null : user.Name,
+                Password = passwordBox.Text,
+            };
+        }
+
+        private string SelectedCliAddress()
+        {
+            var selected = addressBox.SelectedItem as DeviceManagerHost;
+            return selected == null ? null : selected.CliAddress;
+        }
+
+        private DeviceManagerHost SelectedControllerHost()
+        {
+            var selected = addressBox.SelectedItem as DeviceManagerHost;
+            return selected;
+        }
+
+        private DeviceManagerControllerInstance SelectedControllerInstance()
+        {
+            var choice = controllerInstanceBox.SelectedItem as
+                ControllerInstanceChoice;
+            return choice == null ? null : choice.Instance;
+        }
+
+        private DeviceManagerInstanceUser SelectedInstanceUser()
+        {
+            return usernameBox.SelectedItem as DeviceManagerInstanceUser;
+        }
+
+        private static string BuildControllerChoiceLabel(
+            DeviceManagerControllerInstance instance,
+            int ordinal)
+        {
+            return Math.Max(1, ordinal) + ". " +
+                BuildControllerSummary(instance);
+        }
+
+        private static string BuildControllerSummary(
+            DeviceManagerControllerInstance instance)
+        {
+            if (instance == null)
+            {
+                return string.Empty;
+            }
+            var displayName = string.IsNullOrWhiteSpace(
+                    instance.DisplayName)
+                ? "未命名实例"
+                : instance.DisplayName.Trim();
+            return string.Join(
+                " · ",
+                new[]
+                {
+                    displayName,
+                    instance.Container,
+                    instance.State,
+                }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        }
+
+        private DeviceManagerReportRequest CreateReportRequest()
+        {
+            return new DeviceManagerReportRequest
+            {
+                Connection = CreateConnection(),
+                StorageId = storageBox.Text,
+                InstanceIdentifiers = SelectedControllerInstance() == null
+                    ? string.Empty
+                    : SelectedControllerInstance().Identifier,
+                ReportNames = reportNamesBox.Text,
+                Destination = destinationBox.Text,
+                IncludePerformanceLogs = performanceLogsBox.Checked,
+                IncludeDumps = dumpsBox.Checked,
+            };
+        }
+
+        private bool ValidateDestination()
+        {
+            if (string.IsNullOrWhiteSpace(destinationBox.Text))
+            {
+                Report("请选择诊断包保存目录。", false);
+                return false;
+            }
+            try
+            {
+                Directory.CreateDirectory(destinationBox.Text.Trim());
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Report("无法创建保存目录：" + ex.Message, false);
+                return false;
+            }
+        }
+
+        private void SetCommandOutput(
+            TextBox output,
+            DeviceManagerCommandResult result)
+        {
+            if (result == null)
+            {
+                output.Text = "控制台没有返回结果。";
+                Report("控制台没有返回结果。", false);
+                return;
+            }
+
+            output.Text = string.IsNullOrWhiteSpace(result.Output)
+                ? result.Message
+                : result.Output;
+            output.SelectionStart = 0;
+            output.SelectionLength = 0;
+            Report(result.Message, result.Success);
+        }
+
+        private void SetControllerQueryOutput(
+            TextBox output,
+            DeviceManagerControllerQueryResult result)
+        {
+            if (result == null)
+            {
+                output.Text = "控制台没有返回结果。";
+                Report("控制台没有返回结果。", false);
+                return;
+            }
+
+            if (!result.Success)
+            {
+                output.Text = result.Message;
+            }
+            else if (result.Instances.Count == 0)
+            {
+                output.Text = "目标主机未返回控制器实例。";
+            }
+            else
+            {
+                output.Lines = result.Instances
+                    .Select(instance => string.Join(
+                        " · ",
+                        new[]
+                        {
+                            instance.DisplayName,
+                            instance.Container,
+                            instance.State,
+                        }.Where(value =>
+                            !string.IsNullOrWhiteSpace(value))))
+                    .ToArray();
+            }
+            output.SelectionStart = 0;
+            output.SelectionLength = 0;
+            Report(result.Message, result.Success);
+        }
+
+        private void SetBusy(bool value, string message)
+        {
+            busy = value;
+            UpdateConnectionControlState();
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                Report(message, true);
+            }
+        }
+
+        private void RefreshStatus()
+        {
+            var status = service.ReadStatus();
+            currentStatus = status;
+            if (!status.Found)
+            {
+                selectionState.SelectHost(null);
+                ClearInstancesAndDownstream();
+            }
+            installStateLabel.Text = status.Found
+                ? "官方控制台已找到 · 版本 " + status.ProductVersion
+                : "未找到 KUKA.DeviceManager Console";
+            installStateLabel.ForeColor = status.Found
+                ? Color.FromArgb(48, 185, 139)
+                : Color.FromArgb(245, 190, 67);
+            trayStateLabel.Text = status.TrayProcessRunning
+                ? "后台服务：正在运行"
+                : "后台服务：未运行（只读本机查询仍可尝试）";
+            trayStateLabel.ForeColor = status.TrayProcessRunning
+                ? Color.FromArgb(48, 185, 139)
+                : ToolboxTheme.Muted;
+            pathLabel.Text = status.Found
+                ? "接口：" + Path.GetFileName(status.ExecutablePath)
+                : "可用路径设置或环境变量指定控制台";
+            if (!string.IsNullOrWhiteSpace(status.DefaultStorage))
+            {
+                storageBox.Text = status.DefaultStorage;
+            }
+            UpdateConnectionControlState();
+        }
+
+        private void DiscoverDevices(bool openDropDown)
+        {
+            var selectedDisplay = SelectedControllerHost() == null
+                ? null
+                : SelectedControllerHost().DisplayAddress;
+            selectionState.SelectHost(null);
+            ClearInstancesAndDownstream();
+            var hosts = service.DiscoverControllerHosts();
+            updatingSelectionControls = true;
+            addressBox.BeginUpdate();
+            try
+            {
+                addressBox.Items.Clear();
+                foreach (var host in hosts)
+                {
+                    addressBox.Items.Add(host);
+                }
+                var selectedIndex = hosts
+                    .Select((host, index) => new { host, index })
+                    .Where(item => string.Equals(
+                        item.host.DisplayAddress,
+                        selectedDisplay,
+                        StringComparison.OrdinalIgnoreCase))
+                    .Select(item => item.index)
+                    .DefaultIfEmpty(hosts.Count > 0 ? 0 : -1)
+                    .First();
+                addressBox.SelectedIndex = selectedIndex;
+            }
+            finally
+            {
+                addressBox.EndUpdate();
+                updatingSelectionControls = false;
+            }
+            selectionState.SelectHost(SelectedControllerHost());
+            UpdateConnectionControlState();
+            if (openDropDown)
+            {
+                addressBox.DroppedDown = hosts.Count > 1;
+            }
+        }
+
+        private async Task LoadUsersAsync()
+        {
+            if (busy || !EnsureDependencyAvailable())
+            {
+                return;
+            }
+            var requestedInstance = SelectedControllerInstance();
+            if (requestedInstance == null ||
+                !selectionState.IsCurrentInstance(requestedInstance))
+            {
+                Report("请先读取并选择控制器实例。", false);
+                return;
+            }
+
+            ClearUsersAndSecret();
+            SetBusy(true, "正在从所选实例读取用户列表…");
+            var shouldOpenUsers = false;
+            try
+            {
+                var result = await service.QueryInstanceUsersAsync(
+                    requestedInstance);
+                if (IsDisposed || Disposing ||
+                    !selectionState.IsCurrentInstance(requestedInstance))
+                {
+                    return;
+                }
+
+                updatingSelectionControls = true;
+                usernameBox.BeginUpdate();
+                try
+                {
+                    usernameBox.Items.Clear();
+                    if (result.Success)
+                    {
+                        foreach (var user in result.Users)
+                        {
+                            usernameBox.Items.Add(user);
+                        }
+                    }
+                    usernameBox.SelectedIndex = -1;
+                    shouldOpenUsers = result.Success &&
+                        result.Users.Count > 0;
+                }
+                finally
+                {
+                    usernameBox.EndUpdate();
+                    updatingSelectionControls = false;
+                }
+
+                SetUserQueryOutput(result);
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    SetBusy(false, null);
+                }
+            }
+            if (shouldOpenUsers)
+            {
+                usernameBox.DroppedDown = true;
+            }
+        }
+
+        private void SetUserQueryOutput(DeviceManagerUserQueryResult result)
+        {
+            if (result == null)
+            {
+                overviewOutput.Text = "控制台没有返回用户查询结果。";
+                Report(overviewOutput.Text, false);
+                return;
+            }
+            if (!result.Success)
+            {
+                overviewOutput.Text =
+                    "用户列表读取失败。KDM 可能拒绝未认证的用户查询；" +
+                    "本轮不会回退到手工用户名。";
+            }
+            else if (result.Users.Count == 0)
+            {
+                overviewOutput.Text = "所选实例未返回可选择的用户。";
+            }
+            else
+            {
+                overviewOutput.Text =
+                    "已读取 " + result.Users.Count +
+                    " 个实例用户；请选择一个用户后再输入密码。";
+            }
+            overviewOutput.SelectionStart = 0;
+            overviewOutput.SelectionLength = 0;
+            Report(result.Message, result.Success);
+        }
+
+        private void ClearInstancesAndDownstream()
+        {
+            selectionState.SelectInstance(null);
+            updatingSelectionControls = true;
+            try
+            {
+                controllerInstanceBox.Items.Clear();
+                controllerInstanceBox.SelectedIndex = -1;
+            }
+            finally
+            {
+                updatingSelectionControls = false;
+            }
+            ClearUsersAndSecret();
+            UpdateReportInstanceSummary();
+            if (overviewOutput != null)
+            {
+                overviewOutput.Text =
+                    "请选择主机并读取控制器实例。";
+            }
+        }
+
+        private void ClearUsersAndSecret()
+        {
+            selectionState.SelectUser(null);
+            updatingSelectionControls = true;
+            try
+            {
+                usernameBox.Items.Clear();
+                usernameBox.SelectedIndex = -1;
+            }
+            finally
+            {
+                updatingSelectionControls = false;
+            }
+            passwordBox.Clear();
+            if (overviewOutput != null)
+            {
+                overviewOutput.Text =
+                    "请选择所选实例的用户。";
+            }
+        }
+
+        private void UpdateReportInstanceSummary()
+        {
+            if (reportInstanceBox == null)
+            {
+                return;
+            }
+            var instance = SelectedControllerInstance();
+            reportInstanceBox.Text = instance == null
+                ? string.Empty
+                : BuildControllerSummary(instance);
+            if (reportOutput != null)
+            {
+                reportOutput.Text =
+                    "报告操作将在凭据认证切片中接入；当前不会执行报告命令。";
+            }
+        }
+
+        private bool EnsureDependencyAvailable()
+        {
+            if (currentStatus != null && currentStatus.Found)
+            {
+                return true;
+            }
+            Report(
+                "未安装 KUKA.DeviceManager，设备诊断与报告下载功能不可用。",
+                false);
+            return false;
+        }
+
+        private void UpdateConnectionControlState()
+        {
+            var available = currentStatus != null && currentStatus.Found;
+            var interactive = available && !busy;
+            openConsoleButton.Enabled = interactive;
+            discoverButton.Enabled = interactive;
+            addressBox.Enabled = interactive;
+            var selectedHost = SelectedControllerHost();
+            var hasHost = selectedHost != null &&
+                selectionState.IsCurrentHost(selectedHost);
+            var selectedInstance = SelectedControllerInstance();
+            var hasInstance = hasHost && selectedInstance != null &&
+                selectionState.IsCurrentInstance(selectedInstance);
+            var selectedUser = SelectedInstanceUser();
+            var hasUser = hasInstance && selectedUser != null &&
+                object.ReferenceEquals(selectionState.User, selectedUser);
+            loadInstancesButton.Enabled = interactive && hasHost;
+            controllerInstanceBox.Enabled = interactive && hasHost;
+            loadUsersButton.Enabled = interactive && hasInstance;
+            usernameBox.Enabled = interactive && hasInstance;
+            passwordBox.Enabled = interactive && hasUser &&
+                selectionState.CanEnterPassword;
+            foreach (var button in actionButtons)
+            {
+                button.Enabled = false;
+            }
+            if (queryInstancesButton != null)
+            {
+                queryInstancesButton.Enabled = interactive && hasHost;
+            }
+            if (!available)
+            {
+                connectionStepLabel.Text =
+                    "未安装 KUKA.DeviceManager：连接、诊断和报告功能均不可用。";
+                connectionStepLabel.ForeColor = Color.FromArgb(245, 190, 67);
+            }
+            else if (!hasHost)
+            {
+                connectionStepLabel.Text =
+                    "步骤：从 Controller Manager 列表选择主机。";
+                connectionStepLabel.ForeColor = ToolboxTheme.Accent;
+            }
+            else if (!hasInstance)
+            {
+                connectionStepLabel.Text =
+                    "步骤：读取并明确选择一个控制器/VRC 实例。";
+                connectionStepLabel.ForeColor = ToolboxTheme.Accent;
+            }
+            else if (!hasUser)
+            {
+                connectionStepLabel.Text =
+                    "步骤：读取并明确选择所选实例的用户。";
+                connectionStepLabel.ForeColor = ToolboxTheme.Accent;
+            }
+            else
+            {
+                connectionStepLabel.Text =
+                    "步骤：输入设备密码；认证操作将在下一轮接入。";
+                connectionStepLabel.ForeColor = ToolboxTheme.Accent;
+            }
+        }
+
+        private void ChooseDestination()
+        {
+            using (var dialog = new FolderBrowserDialog
+            {
+                Description = "选择诊断报告保存目录",
+                ShowNewFolderButton = true,
+                SelectedPath = Directory.Exists(destinationBox.Text)
+                    ? destinationBox.Text
+                    : service.DefaultDownloadDirectory(),
+            })
+            {
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    destinationBox.Text = dialog.SelectedPath;
+                }
+            }
+        }
+
+        private void OpenDestination()
+        {
+            if (!ValidateDestination())
+            {
+                return;
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = "\"" + destinationBox.Text.Trim() + "\"",
+                    UseShellExecute = true,
+                });
+                Report("已打开诊断包保存目录。", true);
+            }
+            catch (Exception ex)
+            {
+                Report("无法打开保存目录：" + ex.Message, false);
+            }
+        }
+
+        private void LoadCapabilities()
+        {
+            capabilityGrid.Rows.Clear();
+            foreach (var entry in CapabilityEntries())
+            {
+                var index = capabilityGrid.Rows.Add(
+                    entry.Area,
+                    entry.Capability,
+                    entry.Risk,
+                    entry.State,
+                    entry.Note);
+                capabilityGrid.Rows[index].Tag = entry;
+            }
+            capabilityGrid.ClearSelection();
+        }
+
+        private static IEnumerable<CapabilityEntry> CapabilityEntries()
+        {
+            return new[]
+            {
+                Entry("实例管理", "查看全部实例", "只读", "已接入",
+                    "读取实例、容器、状态和运行信息。"),
+                Entry("实例管理", "读取实时实例", "只读", "待认证",
+                    "完成实例用户认证后再接入。"),
+                Entry("诊断报告", "查看报告列表", "只读", "待认证",
+                    "完成实例用户认证后再接入。"),
+                Entry("诊断报告", "创建并下载报告", "中等", "待认证",
+                    "下一轮验证凭据和实例绑定后再开放。"),
+                Entry("诊断报告", "删除报告", "高风险", "受保护",
+                    "不提供裸按钮；后续接入时必须倒计时、口令和日志。"),
+                Entry("运行控制", "启动/停止实例", "高风险", "规划",
+                    "会改变控制器运行状态，必须明确选择目标实例。"),
+                Entry("运行控制", "申请/释放 SPOC", "高风险", "规划",
+                    "属于控制权变更，必须倒计时、口令和审计。"),
+                Entry("运行控制", "打开 WebUI / 设置实时实例", "中等", "规划",
+                    "WebUI 可只读打开；实时实例切换属于受保护操作。"),
+                Entry("项目管理", "查看/加载/激活项目", "高风险", "规划",
+                    "查看可只读；加载与激活必须做版本和目标校验。"),
+                Entry("安装管理", "查看/安装/移除软件包", "高风险", "规划",
+                    "安装和移除会改变控制器软件状态。"),
+                Entry("文件", "上传/下载系统文件", "中等", "规划",
+                    "下载可只读；上传必须限制目标目录与文件类型。"),
+                Entry("配置", "查看/更新系统配置", "高风险", "规划",
+                    "网络、时间、重启和配置重置均需二次保护。"),
+                Entry("数据存储", "查看存储区与运行数据", "只读", "规划",
+                    "先接入枚举与查询，再评估写入能力。"),
+                Entry("调度", "查看/创建/删除任务", "高风险", "规划",
+                    "查看可只读；创建与删除任务必须审核。"),
+                Entry("用户与角色", "查看/管理账户权限", "高风险", "规划",
+                    "账户、密码和角色修改不会做成无保护操作。"),
+                Entry("工厂设置", "清理与恢复出厂", "禁止裸操作", "不开放",
+                    "可能造成数据丢失，只保留能力说明。"),
+            };
+        }
+
+        private static CapabilityEntry Entry(
+            string area,
+            string capability,
+            string risk,
+            string state,
+            string note)
+        {
+            return new CapabilityEntry
+            {
+                Area = area,
+                Capability = capability,
+                Risk = risk,
+                State = state,
+                Note = note,
+            };
+        }
+
+        private static void CapabilityGridCellFormatting(
+            object sender,
+            DataGridViewCellFormattingEventArgs e)
+        {
+            var grid = sender as DataGridView;
+            if (grid == null || e.RowIndex < 0)
+            {
+                return;
+            }
+            var entry = grid.Rows[e.RowIndex].Tag as CapabilityEntry;
+            if (entry == null)
+            {
+                return;
+            }
+
+            if (e.ColumnIndex == grid.Columns["Risk"].Index)
+            {
+                e.CellStyle.ForeColor = entry.Risk == "只读"
+                    ? Color.FromArgb(48, 185, 139)
+                    : entry.Risk == "中等"
+                        ? Color.FromArgb(245, 190, 67)
+                        : Color.FromArgb(255, 119, 102);
+            }
+            if (e.ColumnIndex == grid.Columns["State"].Index)
+            {
+                e.CellStyle.ForeColor = entry.State == "已接入"
+                    ? Color.FromArgb(48, 185, 139)
+                    : ToolboxTheme.Muted;
+            }
+        }
+
+        private void Report(string message, bool success)
+        {
+            if (report != null)
+            {
+                report(message, success);
+            }
+        }
+
+        private static TableLayoutPanel NewPageLayout(int rows)
+        {
+            return new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = ToolboxTheme.Window,
+                ColumnCount = 1,
+                RowCount = rows,
+                Padding = new Padding(12, 8, 12, 12),
+                Margin = new Padding(0),
+            };
+        }
+
+        private static Panel NewPanel(Color color)
+        {
+            return new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = color,
+                Margin = new Padding(0),
+            };
+        }
+
+        private static TabPage NewTab(string text)
+        {
+            return new TabPage(text)
+            {
+                BackColor = ToolboxTheme.Window,
+                ForeColor = ToolboxTheme.Text,
+                Padding = new Padding(0),
+            };
+        }
+
+        private static Label NewLabel(
+            string text,
+            float size,
+            FontStyle style,
+            Color color)
+        {
+            return new Label
+            {
+                Text = text,
+                Font = new Font("Microsoft YaHei UI", size, style),
+                ForeColor = color,
+                BackColor = Color.Transparent,
+            };
+        }
+
+        private static Label NewFieldLabel(string text, Point location)
+        {
+            var label = NewLabel(
+                text,
+                8.5F,
+                FontStyle.Regular,
+                ToolboxTheme.Muted);
+            label.Location = location;
+            label.AutoSize = true;
+            return label;
+        }
+
+        private static TextBox NewInput(string text)
+        {
+            return new TextBox
+            {
+                Text = text,
+                BackColor = ToolboxTheme.Surface,
+                ForeColor = ToolboxTheme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Microsoft YaHei UI", 8.8F),
+            };
+        }
+
+        private static DarkComboBox NewSelectionCombo()
+        {
+            return new DarkComboBox(
+                ToolboxTheme.Surface,
+                ToolboxTheme.Selection,
+                ToolboxTheme.Text,
+                ToolboxTheme.Muted,
+                ComboBoxStyle.DropDownList)
+            {
+                Font = new Font("Microsoft YaHei UI", 8.8F),
+                IntegralHeight = false,
+                DropDownHeight = 220,
+            };
+        }
+
+        private static TextBox NewOutput()
+        {
+            return new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Both,
+                WordWrap = false,
+                BackColor = ToolboxTheme.Surface,
+                ForeColor = ToolboxTheme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Consolas", 9F),
+                Margin = new Padding(0, 6, 0, 0),
+            };
+        }
+
+        private static CheckBox NewCheckBox(string text)
+        {
+            return new CheckBox
+            {
+                Text = text,
+                AutoSize = true,
+                ForeColor = ToolboxTheme.Text,
+                BackColor = Color.Transparent,
+                Font = new Font("Microsoft YaHei UI", 8.4F),
+            };
+        }
+
+        private static Button NewButton(string text, bool primary)
+        {
+            return ToolboxTheme.CreateButton(text, primary);
+        }
+
+        private static DataGridView NewGrid()
+        {
+            return new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false,
+                AutoGenerateColumns = false,
+                BackgroundColor = ToolboxTheme.Surface,
+                BorderStyle = BorderStyle.None,
+                CellBorderStyle =
+                    DataGridViewCellBorderStyle.SingleHorizontal,
+                ColumnHeadersBorderStyle =
+                    DataGridViewHeaderBorderStyle.Single,
+                ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+                {
+                    BackColor = Color.FromArgb(31, 42, 54),
+                    ForeColor = ToolboxTheme.Text,
+                    SelectionBackColor = Color.FromArgb(31, 42, 54),
+                    SelectionForeColor = ToolboxTheme.Text,
+                    Font = new Font(
+                        "Microsoft YaHei UI",
+                        8.5F,
+                        FontStyle.Bold),
+                },
+                DefaultCellStyle = new DataGridViewCellStyle
+                {
+                    BackColor = ToolboxTheme.Surface,
+                    ForeColor = ToolboxTheme.Text,
+                    SelectionBackColor = Color.FromArgb(105, 56, 31),
+                    SelectionForeColor = Color.White,
+                    Font = new Font("Microsoft YaHei UI", 8.4F),
+                    Padding = new Padding(6, 2, 6, 2),
+                },
+                EnableHeadersVisualStyles = false,
+                GridColor = ToolboxTheme.Border,
+                ReadOnly = true,
+                RowHeadersVisible = false,
+                RowTemplate = { Height = 34 },
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect = false,
+                Margin = new Padding(12, 8, 12, 12),
+            };
+        }
+
+        private static DataGridViewTextBoxColumn NewTextColumn(
+            string name,
+            string text,
+            int width)
+        {
+            return new DataGridViewTextBoxColumn
+            {
+                Name = name,
+                HeaderText = text,
+                Width = width,
+                SortMode = DataGridViewColumnSortMode.NotSortable,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            };
+        }
+    }
+}

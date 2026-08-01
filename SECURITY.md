@@ -8,7 +8,6 @@
 
 请通过邮件联系：
 
-- 梁晁旭
 - chaoxu.liang@kuka.com
 
 请勿在公开 Issue 中提交以下内容：

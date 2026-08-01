@@ -94,6 +94,244 @@ namespace IiqWorksToolbox
                 GetOption(options, "sim-version"));
             var service = new ToolboxService(paths);
 
+            if (options.ContainsKey("self-test-device-selection-state"))
+            {
+                var firstHost = new DeviceManagerHost
+                {
+                    DisplayAddress = "localhost:5018",
+                    CliAddress = "*",
+                    IsLocal = true,
+                };
+                var secondHost = new DeviceManagerHost
+                {
+                    DisplayAddress = "controller.example.invalid:5019",
+                    CliAddress = "controller.example.invalid:5019",
+                };
+                var firstInstance = new DeviceManagerControllerInstance
+                {
+                    Host = firstHost,
+                    Identifier = "synthetic-instance-a",
+                };
+                var secondInstance = new DeviceManagerControllerInstance
+                {
+                    Host = secondHost,
+                    Identifier = "synthetic-instance-b",
+                };
+                var firstUser = new DeviceManagerInstanceUser
+                {
+                    Instance = firstInstance,
+                    Name = "synthetic-user-a",
+                };
+                var secondUser = new DeviceManagerInstanceUser
+                {
+                    Instance = secondInstance,
+                    Name = "synthetic-user-b",
+                };
+                var selection = new DeviceManagerSelectionState();
+                selection.SelectHost(firstHost);
+                var selectedFirstInstance = selection.SelectInstance(
+                    firstInstance);
+                var selectedFirstUser = selection.SelectUser(firstUser);
+                var passwordEnabledBeforeHostChange =
+                    selection.CanEnterPassword;
+                selection.SelectHost(secondHost);
+                var downstreamClearedOnHostChange =
+                    selection.Instance == null &&
+                    selection.User == null &&
+                    !selection.CanEnterPassword;
+                var staleInstanceRejected =
+                    !selection.SelectInstance(firstInstance);
+                var selectedSecondInstance = selection.SelectInstance(
+                    secondInstance);
+                var staleUserRejected = !selection.SelectUser(firstUser);
+                var selectedSecondUser = selection.SelectUser(secondUser);
+                Console.WriteLine(
+                    new JavaScriptSerializer().Serialize(new
+                    {
+                        selectedFirstInstance,
+                        selectedFirstUser,
+                        passwordEnabledBeforeHostChange,
+                        downstreamClearedOnHostChange,
+                        staleInstanceRejected,
+                        selectedSecondInstance,
+                        staleUserRejected,
+                        selectedSecondUser,
+                        passwordEnabledAfterExplicitUserSelection =
+                            selection.CanEnterPassword,
+                    }));
+                return 0;
+            }
+
+            if (options.ContainsKey("device-user-fixture"))
+            {
+                var deviceService = new DeviceManagerService();
+                var host = CreateDeviceManagerHost(options);
+                var controllerOutput = File.ReadAllText(
+                    Path.GetFullPath(
+                        GetOption(options, "device-controller-fixture")),
+                    new UTF8Encoding(false, true));
+                var requestedInstanceIdentifier = GetOption(
+                    options,
+                    "device-instance-identifier");
+                var instance = deviceService.ParseControllerInstances(
+                        host,
+                        controllerOutput)
+                    .FirstOrDefault(candidate => string.Equals(
+                        candidate.Identifier,
+                        requestedInstanceIdentifier,
+                        StringComparison.OrdinalIgnoreCase));
+                if (instance == null)
+                {
+                    Console.Error.WriteLine(
+                        "The synthetic selected instance was not found.");
+                    return 15;
+                }
+                var userOutput = File.ReadAllText(
+                    Path.GetFullPath(
+                        GetOption(options, "device-user-fixture")),
+                    new UTF8Encoding(false, true));
+                var users = deviceService.ParseInstanceUsers(
+                    instance,
+                    userOutput);
+                Console.WriteLine(
+                    new JavaScriptSerializer().Serialize(new
+                    {
+                        selectedInstanceBoundToHost =
+                            object.ReferenceEquals(instance.Host, host),
+                        userQueryArguments = deviceService
+                            .BuildUserQueryArguments(instance)
+                            .ToArray(),
+                        allUsersBoundToSelectedInstance = users.All(user =>
+                            object.ReferenceEquals(user.Instance, instance)),
+                        users = users.Select(user => user.Name).ToArray(),
+                    }));
+                return 0;
+            }
+
+            if (options.ContainsKey("device-controller-fixture"))
+            {
+                var deviceService = new DeviceManagerService();
+                var host = CreateDeviceManagerHost(options);
+                var fixturePath = Path.GetFullPath(
+                    GetOption(options, "device-controller-fixture"));
+                var output = File.ReadAllText(
+                    fixturePath,
+                    new UTF8Encoding(false, true));
+                var controllers = deviceService.ParseControllerInstances(
+                    host,
+                    output);
+                Console.WriteLine(
+                    new JavaScriptSerializer().Serialize(new
+                    {
+                        queryArguments = deviceService
+                            .BuildControllerQueryArguments(host)
+                            .ToArray(),
+                        sameHostBinding = controllers.All(controller =>
+                            object.ReferenceEquals(controller.Host, host)),
+                        controllers = controllers.Select(controller => new
+                        {
+                            displayName = controller.DisplayName,
+                            container = controller.Container,
+                            identifier = controller.Identifier,
+                            state = controller.State,
+                            ipAddress = controller.IpAddress,
+                        }).ToArray(),
+                    }));
+                return 0;
+            }
+
+            if (options.ContainsKey("device-controller-smoke"))
+            {
+                var deviceService = new DeviceManagerService();
+                var host = ResolveRegisteredDeviceManagerHost(
+                    options,
+                    deviceService);
+                var result = deviceService
+                    .QueryControllerInstancesAsync(host)
+                    .GetAwaiter()
+                    .GetResult();
+                Console.WriteLine(
+                    new JavaScriptSerializer().Serialize(new
+                    {
+                        success = result.Success,
+                        exitCode = result.ExitCode,
+                        timedOut = result.TimedOut,
+                        instanceCount = result.Instances.Count,
+                        sameHostBinding = result.Instances.All(instance =>
+                            object.ReferenceEquals(instance.Host, host)),
+                        allHaveIdentifier = result.Instances.All(instance =>
+                            !string.IsNullOrWhiteSpace(instance.Identifier)),
+                    }));
+                return result.Success ? 0 : 13;
+            }
+
+            if (options.ContainsKey("device-user-smoke"))
+            {
+                var deviceService = new DeviceManagerService();
+                var host = ResolveRegisteredDeviceManagerHost(
+                    options,
+                    deviceService);
+                var controllerResult = deviceService
+                    .QueryControllerInstancesAsync(host)
+                    .GetAwaiter()
+                    .GetResult();
+                if (!controllerResult.Success ||
+                    controllerResult.Instances.Count == 0)
+                {
+                    Console.WriteLine(
+                        new JavaScriptSerializer().Serialize(new
+                        {
+                            controllerQuerySuccess =
+                                controllerResult.Success,
+                            instanceAvailable = false,
+                            userQueryAttempted = false,
+                            rawOutputIncluded = false,
+                        }));
+                    return 13;
+                }
+
+                var selectedInstance = controllerResult.Instances.First();
+                var userResult = deviceService
+                    .QueryInstanceUsersAsync(selectedInstance)
+                    .GetAwaiter()
+                    .GetResult();
+                Console.WriteLine(
+                    new JavaScriptSerializer().Serialize(new
+                    {
+                        controllerQuerySuccess = true,
+                        instanceAvailable = true,
+                        userQueryAttempted = true,
+                        userQuerySuccess = userResult.Success,
+                        userExitCode = userResult.ExitCode,
+                        userTimedOut = userResult.TimedOut,
+                        parsedUserCount = userResult.Users.Count,
+                        allUsersBoundToSelectedInstance =
+                            userResult.Users.All(user =>
+                                object.ReferenceEquals(
+                                    user.Instance,
+                                    selectedInstance)),
+                        rawOutputIncluded = false,
+                    }));
+                return userResult.Success ? 0 : 14;
+            }
+
+            if (options.ContainsKey("device-hosts"))
+            {
+                var deviceService = new DeviceManagerService();
+                var hosts = deviceService.DiscoverControllerHosts();
+                Console.WriteLine(
+                    new JavaScriptSerializer().Serialize(new
+                    {
+                        hosts = hosts.Select(host => new
+                        {
+                            displayAddress = host.DisplayAddress,
+                            cliAddress = host.CliAddress,
+                            isLocal = host.IsLocal,
+                        }).ToArray(),
+                    }));
+                return 0;
+            }
+
             if (options.ContainsKey("smoke"))
             {
                 Console.WriteLine(SerializeStatus(
@@ -177,6 +415,34 @@ namespace IiqWorksToolbox
                 return 0;
             }
 
+            if (options.ContainsKey("cockpit-package-details"))
+            {
+                var identifier = GetOption(
+                    options,
+                    "cockpit-package-details");
+                var displayName = GetOption(options, "display-name");
+                var version = GetOption(options, "version");
+                var type = GetOption(options, "type");
+                var item = new CockpitCatalogItem
+                {
+                    Identifier = identifier,
+                    DisplayName = string.IsNullOrWhiteSpace(displayName)
+                        ? identifier
+                        : displayName,
+                    Version = version,
+                    Versions = string.IsNullOrWhiteSpace(version)
+                        ? new string[0]
+                        : new[] { version },
+                    Type = type,
+                };
+                var details = service.ReadCockpitPackageDetails(
+                    item,
+                    version);
+                Console.WriteLine(
+                    SerializeCockpitPackageDetails(details));
+                return 0;
+            }
+
             if (options.ContainsKey("cockpit-download-batch"))
             {
                 var requestPath = Path.GetFullPath(
@@ -214,6 +480,43 @@ namespace IiqWorksToolbox
                     System.Threading.CancellationToken.None);
                 Console.WriteLine(SerializeCockpitBatch(result));
                 return result.Success ? 0 : 7;
+            }
+
+            if (options.ContainsKey("create-profile"))
+            {
+                var result = service.CreateProfile(
+                    GetOption(options, "create-profile"),
+                    GetOption(options, "source-profile"),
+                    options.ContainsKey("dry-run"));
+                Console.WriteLine(SerializeResult(result));
+                return result.Success ? 0 : 2;
+            }
+
+            if (options.ContainsKey("rename-profile"))
+            {
+                var newName = GetOption(options, "new-name");
+                if (string.IsNullOrWhiteSpace(newName))
+                {
+                    var missingName = OperationResult.Fail(
+                        "重命名配置时必须提供 --new-name。");
+                    Console.WriteLine(SerializeResult(missingName));
+                    return 2;
+                }
+                var result = service.RenameProfile(
+                    GetOption(options, "rename-profile"),
+                    newName,
+                    options.ContainsKey("dry-run"));
+                Console.WriteLine(SerializeResult(result));
+                return result.Success ? 0 : 2;
+            }
+
+            if (options.ContainsKey("delete-profile"))
+            {
+                var result = service.DeleteProfile(
+                    GetOption(options, "delete-profile"),
+                    options.ContainsKey("dry-run"));
+                Console.WriteLine(SerializeResult(result));
+                return result.Success ? 0 : 2;
             }
 
             if (options.ContainsKey("switch-profile"))
@@ -461,6 +764,24 @@ namespace IiqWorksToolbox
                 {
                     var screenshotPath = Path.GetFullPath(
                         GetOption(options, "screenshot"));
+                    if (options.ContainsKey("license-notice-dialog"))
+                    {
+                        using (var dialog =
+                            new LicenseWorkspaceNoticeDialog())
+                        {
+                            CaptureFormOffscreen(dialog, screenshotPath);
+                        }
+                        return 0;
+                    }
+                    if (options.ContainsKey("about-dialog"))
+                    {
+                        using (var dialog = new AboutDialog())
+                        {
+                            CaptureFormOffscreen(dialog, screenshotPath);
+                        }
+                        return 0;
+                    }
+
                     form.LoadStatusForPreview(
                         options.ContainsKey("repository-page"));
                     if (options.ContainsKey("repository-page"))
@@ -488,6 +809,18 @@ namespace IiqWorksToolbox
                     {
                         form.ShowLicensePage(3);
                     }
+                    else if (options.ContainsKey("device-manager-page"))
+                    {
+                        form.ShowDeviceManagerPage(0);
+                    }
+                    else if (options.ContainsKey("device-reports-page"))
+                    {
+                        form.ShowDeviceManagerPage(1);
+                    }
+                    else if (options.ContainsKey("device-capabilities-page"))
+                    {
+                        form.ShowDeviceManagerPage(2);
+                    }
                     else if (options.ContainsKey("paths-page"))
                     {
                         form.ShowPathSettingsPage();
@@ -497,6 +830,12 @@ namespace IiqWorksToolbox
                     form.ShowInTaskbar = false;
                     form.Show();
                     Application.DoEvents();
+                    if (options.ContainsKey("online-type"))
+                    {
+                        form.SelectOnlinePackageTypeForPreview(
+                            GetOption(options, "online-type"));
+                        Application.DoEvents();
+                    }
                     if (options.ContainsKey("select-profile"))
                     {
                         form.SelectProfileForPreview(
@@ -532,6 +871,18 @@ namespace IiqWorksToolbox
                 else if (options.ContainsKey("license-maintenance-page"))
                 {
                     form.ShowLicensePage(3);
+                }
+                else if (options.ContainsKey("device-manager-page"))
+                {
+                    form.ShowDeviceManagerPage(0);
+                }
+                else if (options.ContainsKey("device-reports-page"))
+                {
+                    form.ShowDeviceManagerPage(1);
+                }
+                else if (options.ContainsKey("device-capabilities-page"))
+                {
+                    form.ShowDeviceManagerPage(2);
                 }
 
                 Application.Run(form);
@@ -569,6 +920,11 @@ namespace IiqWorksToolbox
                 appConfigPath = paths.AppConfigPath,
                 cockpitRestBase = paths.CockpitRestBase,
                 cockpitResolvedRestBase = paths.ResolveCockpitRestBase(),
+                cockpitInstallRoot = paths.CockpitInstallRoot,
+                cockpitExecutablePath = paths.CockpitExecutablePath,
+                cockpitProductVersion = paths.CockpitProductVersion,
+                cockpitInstalled = paths.CockpitInstalled,
+                cockpitFeatureAvailable = paths.CockpitFeatureAvailable,
                 cockpitServicePath = paths.CockpitServicePath,
                 cockpitServiceFound = paths.CockpitServiceFound,
                 repositoryRoot = paths.RepositoryRoot,
@@ -705,6 +1061,7 @@ namespace IiqWorksToolbox
                     fileNamesByVersion = item.FileNamesByVersion,
                     type = item.Type,
                     fileName = item.FileName,
+                    uploadedAt = item.UploadedAt,
                     tags = item.Tags,
                     description = item.Description,
                     author = item.Author,
@@ -727,6 +1084,36 @@ namespace IiqWorksToolbox
                     version = item.Version,
                     targetFilePath = item.TargetFilePath,
                     sha256 = item.Sha256,
+                }).ToArray(),
+            });
+        }
+
+        internal static string SerializeCockpitPackageDetails(
+            CockpitCatalogItem item)
+        {
+            return new JavaScriptSerializer().Serialize(new
+            {
+                identifier = item.Identifier,
+                displayName = item.DisplayName,
+                version = item.Version,
+                versions = item.Versions,
+                fileNamesByVersion = item.FileNamesByVersion,
+                type = item.Type,
+                fileName = item.FileName,
+                uploadedAt = item.UploadedAt,
+                tags = item.Tags,
+                description = item.Description,
+                author = item.Author,
+                articleNumber = item.ArticleNumber,
+                documentationUrl = item.DocumentationUrl,
+                releaseNotes = item.ReleaseNotes,
+                checksumSha256 = item.ChecksumSha256,
+                dependencies = item.Dependencies.Select(dependency => new
+                {
+                    identifier = dependency.Identifier,
+                    type = dependency.Type,
+                    versionRange = dependency.VersionRange,
+                    isSupported = dependency.IsSupported,
                 }).ToArray(),
             });
         }
@@ -799,6 +1186,31 @@ namespace IiqWorksToolbox
             };
         }
 
+        private static void CaptureFormOffscreen(
+            Form form,
+            string screenshotPath)
+        {
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-32000, -32000);
+            form.ShowInTaskbar = false;
+            form.Show();
+            Application.DoEvents();
+            form.PerformLayout();
+            using (var bitmap = new Bitmap(form.Width, form.Height))
+            {
+                form.DrawToBitmap(
+                    bitmap,
+                    new Rectangle(0, 0, form.Width, form.Height));
+                var parent = Path.GetDirectoryName(screenshotPath);
+                if (!string.IsNullOrWhiteSpace(parent))
+                {
+                    Directory.CreateDirectory(parent);
+                }
+                bitmap.Save(screenshotPath);
+            }
+            form.Hide();
+        }
+
         private static Dictionary<string, string> ParseArguments(string[] args)
         {
             var result = new Dictionary<string, string>(
@@ -831,6 +1243,46 @@ namespace IiqWorksToolbox
         {
             string value;
             return options.TryGetValue(key, out value) ? value : null;
+        }
+
+        private static DeviceManagerHost CreateDeviceManagerHost(
+            IDictionary<string, string> options)
+        {
+            var cliAddress = GetOption(options, "device-host-cli");
+            var displayAddress = GetOption(options, "device-host-display");
+            return new DeviceManagerHost
+            {
+                CliAddress = cliAddress,
+                DisplayAddress = string.IsNullOrWhiteSpace(displayAddress)
+                    ? cliAddress
+                    : displayAddress,
+                IsLocal = string.Equals(
+                    cliAddress,
+                    "*",
+                    StringComparison.Ordinal),
+            };
+        }
+
+        private static DeviceManagerHost ResolveRegisteredDeviceManagerHost(
+            IDictionary<string, string> options,
+            DeviceManagerService service)
+        {
+            var requested = GetOption(options, "device-host-cli");
+            if (string.IsNullOrWhiteSpace(requested))
+            {
+                requested = "*";
+            }
+            var host = service.DiscoverControllerHosts().FirstOrDefault(
+                candidate => string.Equals(
+                    candidate.CliAddress,
+                    requested.Trim(),
+                    StringComparison.OrdinalIgnoreCase));
+            if (host == null)
+            {
+                throw new InvalidOperationException(
+                    "The selected Controller Manager host is not registered.");
+            }
+            return host;
         }
 
         private static string Quote(string value)

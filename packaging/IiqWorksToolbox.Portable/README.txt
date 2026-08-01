@@ -99,5 +99,4 @@ iiQWorks.Sim 插件工具箱 - 便携安装包
 
 维护与支持
 ----------
-梁晁旭
 chaoxu.liang@kuka.com

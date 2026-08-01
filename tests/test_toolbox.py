@@ -591,7 +591,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             details[version] = {
                 "Id": package_id,
                 "AvailableVersions": versions,
-                "Description": (
+                "ProductDescription": (
                     "Visual servo picking and point-cloud tools."
                 ),
                 "FileName": target.name,
@@ -628,15 +628,30 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
                         "Type": "kop",
                         "FileName": target.name,
                         "Tags": ["vision", "picking"],
-                        "Author": "KUKA",
-                        "ArticleNumber": "0000-TEST",
-                        "DocumentationUrl": (
+                        "Publisher": "KUKA",
+                        "MaterialNumber": "0000-TEST",
+                        "XpertUri": (
                             "https://example.invalid/iiqka-ai-vision"
                         ),
-                        "ReleaseNotes": "Test fixture release notes.",
+                        "VersionDescription": (
+                            "Test fixture release notes."
+                        ),
+                        "UploadDate": "2026-07-18T09:26:41Z",
                         "ChecksumSha256Hex": hashlib.sha256(
                             target.read_bytes()
                         ).hexdigest(),
+                        "Requirements": [
+                            {
+                                "Identifier": "KRC",
+                                "Type": "application",
+                                "VersionRange": krc_range,
+                            },
+                            {
+                                "Identifier": "iiQKA.UI Creator",
+                                "Type": "kop",
+                                "VersionRange": "[1.2.0;1.3.0)",
+                            },
+                        ],
                     },
                 },
             }
@@ -776,6 +791,125 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             self.assertTrue(payload["catalogAvailable"])
             self.assertFalse(payload["usedCachedIndex"])
             self.assertEqual(payload["catalogSource"], "live")
+
+    def test_cockpit_package_details_keep_full_metadata_offline(
+        self,
+    ) -> None:
+        catalog, details, download_files = self._cockpit_fixture()
+        details_cache = self.temp_dir / "CockpitDetailsCache"
+        environment = os.environ.copy()
+        environment["IIQWORKS_TOOLBOX_COCKPIT_DETAILS_CACHE_ROOT"] = str(
+            details_cache
+        )
+        arguments = (
+            "--cockpit-package-details",
+            "iiqka.ai.vision",
+            "--display-name",
+            "iiQKA.AI Vision",
+            "--version",
+            "2.1.0",
+            "--type",
+            "kop",
+        )
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=catalog,
+            details=details,
+            download_files=download_files,
+        ) as server:
+            result = self._run(
+                *arguments,
+                "--cockpit-base",
+                server.cockpit_base,
+                environment=environment,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(len(server.httpd.detail_requests), 1)
+
+        self.assertEqual(payload["identifier"], "iiqka.ai.vision")
+        self.assertEqual(payload["displayName"], "iiQKA.AI Vision")
+        self.assertEqual(payload["version"], "2.1.0")
+        self.assertEqual(payload["type"], "kop")
+        self.assertEqual(
+            payload["description"],
+            "Visual servo picking and point-cloud tools.",
+        )
+        self.assertEqual(payload["author"], "KUKA")
+        self.assertEqual(payload["articleNumber"], "0000-TEST")
+        self.assertEqual(
+            payload["documentationUrl"],
+            "https://example.invalid/iiqka-ai-vision",
+        )
+        self.assertEqual(
+            payload["releaseNotes"],
+            "Test fixture release notes.",
+        )
+        self.assertEqual(
+            payload["uploadedAt"],
+            "2026-07-18T09:26:41Z",
+        )
+        dependencies = payload["dependencies"]
+        self.assertEqual(
+            len(
+                [
+                    item
+                    for item in dependencies
+                    if item["identifier"] == "KRC"
+                ]
+            ),
+            1,
+        )
+        self.assertIn(
+            ("KRC", "[9.3.0;9.4.0)"),
+            {
+                (item["identifier"], item["versionRange"])
+                for item in dependencies
+            },
+        )
+        self.assertIn(
+            ("IIQWORKSSIM", "[1.3.0;1.4.0)"),
+            {
+                (item["identifier"], item["versionRange"])
+                for item in dependencies
+            },
+        )
+        self.assertIn(
+            ("iiQKA.UI Creator", "[1.2.0;1.3.0)"),
+            {
+                (item["identifier"], item["versionRange"])
+                for item in dependencies
+            },
+        )
+        self.assertEqual(len(list(details_cache.glob("*.json"))), 1)
+
+        offline_environment = environment.copy()
+        offline_environment[
+            "IIQWORKS_TOOLBOX_DISABLE_COCKPIT_AUTOSTART"
+        ] = "1"
+        offline = self._run(
+            *arguments,
+            "--cockpit-base",
+            "http://127.0.0.1:1/api/SoftwareRepoItem",
+            environment=offline_environment,
+        )
+        self.assertEqual(offline.returncode, 0, offline.stderr)
+        cached_payload = json.loads(offline.stdout)
+        self.assertEqual(cached_payload, payload)
+
+    def test_online_preview_accepts_real_type_filter_selection(self) -> None:
+        screenshot = self.temp_dir / "online-kip-filter.png"
+        result = self._run(
+            "--screenshot",
+            str(screenshot),
+            "--online-page",
+            "--preview-online",
+            "--online-type",
+            "KIP",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(screenshot.is_file())
+        self.assertGreater(screenshot.stat().st_size, 1000)
 
     def test_cockpit_catalog_uses_official_index_cache_when_live_api_fails(
         self,
@@ -924,7 +1058,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertTrue(payload["uppercaseRejected"])
         self.assertTrue(payload["whitespaceRejected"])
 
-    def test_license_page_warns_on_entry_and_mutations_keep_password_guard(
+    def test_license_page_prompts_on_every_entry_and_keeps_guard(
         self,
     ) -> None:
         guard = (
@@ -945,16 +1079,858 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             / "IiqWorksToolbox"
             / "LicensePanel.cs"
         ).read_text(encoding="utf-8")
-        self.assertIn("LicenseWorkspaceNoticeDialog", guard)
-        self.assertIn("状态查看与刷新是只读操作", guard)
         self.assertIn("RequestAuthorization", guard)
         self.assertIn("remainingSeconds = 5", guard)
+        self.assertIn('"确认（" + remainingSeconds + "）"', guard)
+        self.assertIn("remainingSeconds == 0", guard)
+        self.assertIn("acknowledgement.Checked", guard)
+        self.assertIn("ToolboxTheme.Surface", guard)
+        self.assertIn("ToolboxTheme.Accent", guard)
         self.assertIn('RequiredPassword = "kuka"', guard)
+        self.assertIn("LicenseWorkspaceNoticeDialog", guard)
+        self.assertIn("ShowWorkspaceNotice", guard)
+        self.assertIn('"我已了解，进入许可证管理"', guard)
+        self.assertIn("ToolboxTheme.DisabledButton", guard)
+        self.assertIn("countdownTimer.Start()", guard)
+        self.assertGreaterEqual(
+            guard.count("FormBorderStyle = FormBorderStyle.None"),
+            3,
+        )
         self.assertIn("ShowLicenseWorkspaceNotice", main_form)
-        self.assertNotIn("licenseWorkspaceNoticeShown", main_form)
+        self.assertIn(
+            "LicenseOperationGuard.ShowWorkspaceNotice(this)",
+            main_form,
+        )
+        self.assertIn("licenseWorkspaceNoticeShowing", main_form)
+        self.assertIn("allowLicenseTabSelection", main_form)
+        self.assertIn("pendingLicenseSection", main_form)
+        self.assertIn("QueueLicenseWorkspaceNotice", main_form)
+        self.assertIn("rightTabs.Selecting += RightTabsSelecting", main_form)
+        self.assertIn("e.Cancel = true", main_form)
+        self.assertIn("Shown += async delegate", main_form)
+        self.assertIn("formShown = true", main_form)
         self.assertIn("previewCaptureMode", main_form)
-        self.assertIn("rightTabs.SelectedIndex == 3", main_form)
+        self.assertNotIn(
+            "licenseWorkspaceNoticeAcknowledged",
+            main_form,
+        )
+        self.assertNotIn("lastNonLicenseTabIndex", main_form)
+        self.assertIn(
+            "(ClientSize.Width - confirm.Width) / 2",
+            guard,
+        )
         self.assertGreaterEqual(panel.count("Authorize("), 10)
+
+    def test_device_manager_console_integration_uses_safe_cli_pages(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        service = (source_root / "DeviceManagerService.cs").read_text(
+            encoding="utf-8"
+        )
+        panel = (source_root / "DeviceManagerPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        main_form = (source_root / "MainForm.cs").read_text(
+            encoding="utf-8"
+        )
+        program = (source_root / "Program.cs").read_text(
+            encoding="utf-8"
+        )
+        project = (source_root / "IiqWorksToolbox.csproj").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('Compile Include="DeviceManagerService.cs"', project)
+        self.assertIn('Compile Include="DeviceManagerPanel.cs"', project)
+        self.assertIn("IIQWORKS_TOOLBOX_KDMC_PATH", service)
+        self.assertIn("CreateNoWindow = true", service)
+        self.assertIn("RedirectStandardOutput = true", service)
+        self.assertIn("RedirectStandardError = true", service)
+        self.assertIn('"-controllers"', service)
+        self.assertIn('"-show"', service)
+        self.assertIn('"-getrealtimeinstance"', service)
+        self.assertNotIn('"-format"', service)
+        self.assertNotIn('"human"', service)
+        self.assertIn('"-showreportscommand"', service)
+        self.assertIn('"-createreportcommand"', service)
+        self.assertIn('"-downloadreportscommand"', service)
+        self.assertIn('"-users"', service)
+        self.assertIn("QueryInstanceUsersAsync", service)
+        self.assertIn("BuildUserQueryArguments", service)
+        self.assertIn("ParseInstanceUsers", service)
+        self.assertNotIn("QueryUsersAsync", service)
+        self.assertIn("QueryControllerInstancesAsync", service)
+        self.assertIn("ParseControllerInstances", service)
+        self.assertIn("BuildControllerQueryArguments", service)
+        self.assertIn("DiscoverControllerHosts", service)
+        self.assertIn(
+            "IIQWORKS_TOOLBOX_CONTROLLER_MANAGER_WORKSPACE",
+            service,
+        )
+        self.assertNotIn('FileName = "arp.exe"', service)
+        self.assertNotIn("NetworkInterface", service)
+        self.assertIn("ClearSecret()", service)
+        self.assertIn("defaultStorage", service)
+        self.assertNotIn("startInfo.Arguments", service)
+        self.assertIn('"设备概览"', panel)
+        self.assertIn('"诊断报告"', panel)
+        self.assertIn('"功能与风险"', panel)
+        self.assertIn("连接信息只保留在当前窗口内", panel)
+        self.assertIn('"查看全部实例"', panel)
+        self.assertIn('"创建并下载报告"', panel)
+        self.assertIn('"禁止裸操作"', panel)
+        self.assertIn("DiscoverDevices", panel)
+        self.assertIn("addressBox.DroppedDown", panel)
+        self.assertIn("controllerInstanceBox.DroppedDown", panel)
+        self.assertIn("LoadUsersAsync", panel)
+        self.assertIn("usernameBox.DroppedDown", panel)
+        self.assertIn("EnsureDependencyAvailable", panel)
+        self.assertIn("currentStatus.Found", panel)
+        self.assertIn("status.ProductVersion", panel)
+        self.assertIn(
+            "未安装 KUKA.DeviceManager：连接、诊断和报告功能均不可用。",
+            panel,
+        )
+        self.assertIn("new DeviceManagerPanel", main_form)
+        self.assertIn('"设备诊断"', main_form)
+        self.assertIn("ShowDeviceManagerPage", main_form)
+        self.assertIn('"device-manager-page"', program)
+        self.assertIn('"device-reports-page"', program)
+        self.assertIn('"device-capabilities-page"', program)
+
+    def _run_device_hosts(
+        self,
+        connections: list[dict[str, object]],
+    ) -> subprocess.CompletedProcess[str]:
+        workspace = self.temp_dir / "ControllerManager" / "Workspace.json"
+        workspace.parent.mkdir(parents=True, exist_ok=True)
+        workspace.write_text(
+            json.dumps(
+                {
+                    "LogLevel": "Information",
+                    "Connections": connections,
+                }
+            ),
+            encoding="utf-8",
+        )
+        environment = os.environ.copy()
+        environment[
+            "IIQWORKS_TOOLBOX_CONTROLLER_MANAGER_WORKSPACE"
+        ] = str(workspace)
+        return subprocess.run(
+            [str(self.exe), "--device-hosts"],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=5,
+            env=environment,
+        )
+
+    def _run_device_hosts_from_workspace(
+        self,
+        workspace: Path,
+    ) -> subprocess.CompletedProcess[str]:
+        environment = os.environ.copy()
+        environment[
+            "IIQWORKS_TOOLBOX_CONTROLLER_MANAGER_WORKSPACE"
+        ] = str(workspace)
+        return subprocess.run(
+            [str(self.exe), "--device-hosts"],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=5,
+            env=environment,
+        )
+
+    def _run_device_controller_fixture(
+        self,
+        *,
+        display_address: str,
+        cli_address: str,
+        fixture_name: str = "controllers-show-sanitized.txt",
+    ) -> subprocess.CompletedProcess[str]:
+        fixture = (
+            REPO_ROOT
+            / "tests"
+            / "fixtures"
+            / "kdmc"
+            / fixture_name
+        )
+        environment = os.environ.copy()
+        environment["IIQWORKS_TOOLBOX_KDMC_PATH"] = str(
+            self.temp_dir / "must-not-run" / "kdmc.exe"
+        )
+        environment["IIQWORKS_TOOLBOX_LOG_ROOT"] = str(
+            self.temp_dir / "must-not-log"
+        )
+        return subprocess.run(
+            [
+                str(self.exe),
+                "--device-controller-fixture",
+                str(fixture),
+                "--device-host-display",
+                display_address,
+                "--device-host-cli",
+                cli_address,
+            ],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=5,
+            env=environment,
+        )
+
+    def _run_device_user_fixture(
+        self,
+        *,
+        display_address: str,
+        cli_address: str,
+    ) -> subprocess.CompletedProcess[str]:
+        controller_fixture = (
+            REPO_ROOT
+            / "tests"
+            / "fixtures"
+            / "kdmc"
+            / "controllers-show-sanitized.txt"
+        )
+        user_fixture = (
+            REPO_ROOT
+            / "tests"
+            / "fixtures"
+            / "kdmc"
+            / "users-show-sanitized.txt"
+        )
+        environment = os.environ.copy()
+        environment["IIQWORKS_TOOLBOX_KDMC_PATH"] = str(
+            self.temp_dir / "must-not-run" / "kdmc.exe"
+        )
+        environment["IIQWORKS_TOOLBOX_LOG_ROOT"] = str(
+            self.temp_dir / "must-not-log"
+        )
+        return subprocess.run(
+            [
+                str(self.exe),
+                "--device-controller-fixture",
+                str(controller_fixture),
+                "--device-user-fixture",
+                str(user_fixture),
+                "--device-host-display",
+                display_address,
+                "--device-host-cli",
+                cli_address,
+                "--device-instance-identifier",
+                "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB",
+            ],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=5,
+            env=environment,
+        )
+
+    def _assert_local_device_host_fallback(
+        self,
+        result: subprocess.CompletedProcess[str],
+    ) -> None:
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            payload["hosts"],
+            [
+                {
+                    "displayAddress": "localhost:5018",
+                    "cliAddress": "*",
+                    "isLocal": True,
+                }
+            ],
+        )
+
+    def test_device_hosts_use_official_workspace_and_local_cli_mapping(
+        self,
+    ) -> None:
+        result = self._run_device_hosts(
+            [
+                {
+                    "Address": "192.0.2.10",
+                    "Port": 5018,
+                    "IsFavorite": True,
+                },
+                {
+                    "Address": "192.0.2.10",
+                    "Port": 5018,
+                    "IsFavorite": False,
+                },
+                {
+                    "Address": "controller-a.example.invalid",
+                    "Port": 5019,
+                    "IsFavorite": False,
+                },
+                {
+                    "Address": "127.0.0.1",
+                    "Port": 5018,
+                    "IsFavorite": False,
+                },
+            ]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            payload["hosts"],
+            [
+                {
+                    "displayAddress": "localhost:5018",
+                    "cliAddress": "*",
+                    "isLocal": True,
+                },
+                {
+                    "displayAddress": "192.0.2.10:5018",
+                    "cliAddress": "192.0.2.10:5018",
+                    "isLocal": False,
+                },
+                {
+                    "displayAddress": "controller-a.example.invalid:5019",
+                    "cliAddress": "controller-a.example.invalid:5019",
+                    "isLocal": False,
+                },
+            ],
+        )
+
+    def test_device_hosts_exclude_invalid_network_candidates(
+        self,
+    ) -> None:
+        result = self._run_device_hosts(
+            [
+                {"Address": "", "Port": 5018},
+                {"Address": "0.0.0.0", "Port": 5018},
+                {"Address": "169.254.20.30", "Port": 5018},
+                {"Address": "224.0.0.1", "Port": 5018},
+                {"Address": "255.255.255.255", "Port": 5018},
+                {"Address": "192.0.2.255", "Port": 5018},
+                {"Address": "not a host", "Port": 5018},
+                {"Address": "198.51.100.25", "Port": 0},
+                {"Address": "198.51.100.25", "Port": 65536},
+                {"Address": "198.51.100.25", "Port": 5018},
+            ]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            payload["hosts"],
+            [
+                {
+                    "displayAddress": "localhost:5018",
+                    "cliAddress": "*",
+                    "isLocal": True,
+                },
+                {
+                    "displayAddress": "198.51.100.25:5018",
+                    "cliAddress": "198.51.100.25:5018",
+                    "isLocal": False,
+                },
+            ],
+        )
+
+    def test_device_hosts_fall_back_to_local_when_workspace_is_missing(
+        self,
+    ) -> None:
+        result = self._run_device_hosts_from_workspace(
+            self.temp_dir / "missing" / "Workspace.json"
+        )
+        self._assert_local_device_host_fallback(result)
+
+    def test_device_hosts_fall_back_to_local_when_workspace_is_corrupt(
+        self,
+    ) -> None:
+        workspace = self.temp_dir / "corrupt" / "Workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_text(
+            '{"Connections": [{"Address": "192.0.2.10"}',
+            encoding="utf-8",
+        )
+        result = self._run_device_hosts_from_workspace(workspace)
+        self._assert_local_device_host_fallback(result)
+
+    def test_device_controller_query_arguments_use_combined_options(
+        self,
+    ) -> None:
+        cases = [
+            (
+                "localhost:5018",
+                "*",
+                [
+                    "-controllers",
+                    "-show",
+                    "-address=*",
+                    "-timeout=20",
+                ],
+            ),
+            (
+                "controller-a.example.invalid:5019",
+                "controller-a.example.invalid:5019",
+                [
+                    "-controllers",
+                    "-show",
+                    "-address=controller-a.example.invalid:5019",
+                    "-timeout=20",
+                ],
+            ),
+        ]
+        for display_address, cli_address, expected in cases:
+            with self.subTest(cli_address=cli_address):
+                result = self._run_device_controller_fixture(
+                    display_address=display_address,
+                    cli_address=cli_address,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                arguments = json.loads(result.stdout)["queryArguments"]
+                self.assertEqual(arguments, expected)
+                self.assertNotIn("-address", arguments)
+                self.assertNotIn("-timeout", arguments)
+                self.assertNotIn("-format", arguments)
+                self.assertNotIn("human", arguments)
+                self.assertNotIn("-getrealtimeinstance", arguments)
+
+    def test_device_selected_instance_user_query_uses_combined_options(
+        self,
+    ) -> None:
+        result = self._run_device_user_fixture(
+            display_address="controller-a.example.invalid:5019",
+            cli_address="controller-a.example.invalid:5019",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["selectedInstanceBoundToHost"])
+        arguments = payload["userQueryArguments"]
+        self.assertEqual(
+            arguments,
+            [
+                "-users",
+                "-show",
+                "-address=controller-a.example.invalid:5019",
+                "-timeout=20",
+            ],
+        )
+        for forbidden in (
+            "-address",
+            "-timeout",
+            "-name",
+            "-username",
+            "-password",
+            "-instance",
+            "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB",
+            "192.0.2.30",
+        ):
+            self.assertNotIn(forbidden, arguments)
+        self.assertFalse((self.temp_dir / "must-not-log").exists())
+
+    def test_device_user_fixture_parses_and_binds_sanitized_users(
+        self,
+    ) -> None:
+        fixture = (
+            REPO_ROOT
+            / "tests"
+            / "fixtures"
+            / "kdmc"
+            / "users-show-sanitized.txt"
+        )
+        before = fixture.read_bytes()
+        result = self._run_device_user_fixture(
+            display_address="localhost:5018",
+            cli_address="*",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(fixture.read_bytes(), before)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["allUsersBoundToSelectedInstance"])
+        self.assertEqual(
+            payload["users"],
+            [
+                "Operator@example.invalid",
+                "SYNTHETIC_ALPHA",
+                "synthetic_beta",
+                "维护工程师甲",
+            ],
+        )
+        serialized = result.stdout.lower()
+        self.assertNotIn("<unknown>", serialized)
+        self.assertNotIn("rawoutput", serialized)
+        self.assertNotIn("password", serialized)
+
+    def test_device_selection_state_clears_and_rejects_stale_objects(
+        self,
+    ) -> None:
+        result = subprocess.run(
+            [str(self.exe), "--self-test-device-selection-state"],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            payload,
+            {
+                "selectedFirstInstance": True,
+                "selectedFirstUser": True,
+                "passwordEnabledBeforeHostChange": True,
+                "downstreamClearedOnHostChange": True,
+                "staleInstanceRejected": True,
+                "selectedSecondInstance": True,
+                "staleUserRejected": True,
+                "selectedSecondUser": True,
+                "passwordEnabledAfterExplicitUserSelection": True,
+            },
+        )
+
+    def test_device_ui_requires_explicit_instance_and_user_selection(
+        self,
+    ) -> None:
+        panel = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "DeviceManagerPanel.cs"
+        ).read_text(encoding="utf-8")
+        service = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "DeviceManagerService.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("controllerInstanceBox", panel)
+        self.assertIn("ControllerInstanceChoice", panel)
+        self.assertIn("BuildControllerChoiceLabel", panel)
+        self.assertIn("NewSelectionCombo()", panel)
+        self.assertIn("ComboBoxStyle.DropDownList", panel)
+        self.assertIn("ClearInstancesAndDownstream", panel)
+        self.assertIn("ClearUsersAndSecret", panel)
+        self.assertIn("QueryInstanceUsersAsync", panel)
+        self.assertIn("selectionState.IsCurrentHost", panel)
+        self.assertIn("selectionState.IsCurrentInstance", panel)
+        self.assertIn("controllerInstanceBox.SelectedIndex = -1", panel)
+        self.assertIn("usernameBox.SelectedIndex = -1", panel)
+        self.assertIn("passwordBox.Enabled = interactive && hasUser", panel)
+        self.assertIn("reportInstanceBox.ReadOnly = true", panel)
+        self.assertIn("overviewOutput.Text", panel.split(
+            "private void ClearInstancesAndDownstream()",
+            1,
+        )[1].split("private void ClearUsersAndSecret()", 1)[0])
+        self.assertNotIn("QueryUsersAsync", panel)
+        self.assertNotIn("ParseUserNames", panel)
+        self.assertNotIn("NewEditableCombo(", panel)
+        self.assertIn("DeviceManagerInstanceUser", service)
+        self.assertIn("DeviceManagerUserQueryResult", service)
+        self.assertNotIn("internal string Output", service.split(
+            "internal sealed class DeviceManagerUserQueryResult",
+            1,
+        )[1].split("internal sealed class DeviceManagerSelectionState", 1)[0])
+        clear_users = panel.split(
+            "private void ClearUsersAndSecret()",
+            1,
+        )[1].split("private void UpdateReportInstanceSummary()", 1)[0]
+        self.assertIn("passwordBox.Clear();", clear_users)
+
+    def test_device_selection_ui_renders_offscreen(self) -> None:
+        screenshot = self.temp_dir / "device-selection.png"
+        fake_kdmc = self.temp_dir / "fake-device-manager" / "kdmc.exe"
+        fake_kdmc.parent.mkdir(parents=True)
+        fake_kdmc.write_bytes(b"not-executed")
+        fake_kdmc_before = fake_kdmc.read_bytes()
+        workspace = self.temp_dir / "ControllerManager" / "Workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_text(
+            json.dumps(
+                {
+                    "Connections": [
+                        {
+                            "Address": "controller.example.invalid",
+                            "Port": 5019,
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        environment = os.environ.copy()
+        environment["IIQWORKS_TOOLBOX_KDMC_PATH"] = str(fake_kdmc)
+        environment[
+            "IIQWORKS_TOOLBOX_CONTROLLER_MANAGER_WORKSPACE"
+        ] = str(workspace)
+        environment["IIQWORKS_TOOLBOX_LOG_ROOT"] = str(
+            self.temp_dir / "isolated-log"
+        )
+        result = subprocess.run(
+            [
+                str(self.exe),
+                "--screenshot",
+                str(screenshot),
+                "--device-manager-page",
+            ],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=15,
+            env=environment,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(screenshot.is_file())
+        self.assertGreater(screenshot.stat().st_size, 1000)
+        self.assertEqual(fake_kdmc.read_bytes(), fake_kdmc_before)
+        audit_text = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in (self.temp_dir / "isolated-log").rglob("*")
+            if path.is_file()
+        )
+        self.assertNotIn("read-controller-instances", audit_text)
+        self.assertNotIn("read-instance-users", audit_text)
+
+    def test_device_controller_fixture_parses_wrapped_unicode_rows(
+        self,
+    ) -> None:
+        fixture = (
+            REPO_ROOT
+            / "tests"
+            / "fixtures"
+            / "kdmc"
+            / "controllers-show-sanitized.txt"
+        )
+        before = fixture.read_bytes()
+        result = self._run_device_controller_fixture(
+            display_address="controller-a.example.invalid:5019",
+            cli_address="controller-a.example.invalid:5019",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(fixture.read_bytes(), before)
+        self.assertFalse((self.temp_dir / "must-not-log").exists())
+
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["sameHostBinding"])
+        self.assertEqual(
+            payload["controllers"],
+            [
+                {
+                    "displayName": "Robot β",
+                    "container": "VRC-A",
+                    "identifier": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "state": "Stopped",
+                    "ipAddress": "-",
+                },
+                {
+                    "displayName": "无状态实例",
+                    "container": "VRC-C",
+                    "identifier": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    "state": "",
+                    "ipAddress": "-",
+                },
+                {
+                    "displayName": "焊装线一号机器人",
+                    "container": "VRC-CONT-B",
+                    "identifier": "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB",
+                    "state": "Running",
+                    "ipAddress": "-",
+                },
+            ],
+        )
+        serialized = result.stdout.lower()
+        self.assertNotIn("rawoutput", serialized)
+        self.assertNotIn("username", serialized)
+        self.assertNotIn("password", serialized)
+
+    def test_device_controller_fixture_accepts_ascii_table_borders(
+        self,
+    ) -> None:
+        result = self._run_device_controller_fixture(
+            display_address="localhost:5018",
+            cli_address="*",
+            fixture_name="controllers-show-ascii-sanitized.txt",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["sameHostBinding"])
+        self.assertEqual(
+            payload["controllers"],
+            [
+                {
+                    "displayName": "ASCII Robot",
+                    "container": "VRC-D",
+                    "identifier": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+                    "state": "Running",
+                    "ipAddress": "-",
+                },
+                {
+                    "displayName": "未命名实例",
+                    "container": "VRC-E",
+                    "identifier": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                    "state": "Stopped",
+                    "ipAddress": "-",
+                },
+            ],
+        )
+
+    def test_about_dialog_uses_theme_and_copy_buttons(
+        self,
+    ) -> None:
+        about = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "AboutDialog.cs"
+        ).read_text(encoding="utf-8")
+        main_form = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "MainForm.cs"
+        ).read_text(encoding="utf-8")
+        project = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "IiqWorksToolbox.csproj"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("SupportName", about)
+        self.assertIn(
+            'SupportEmail = "chaoxu.liang@kuka.com"',
+            about,
+        )
+        self.assertIn("FormBorderStyle.None", about)
+        self.assertIn("ToolboxTheme.Accent", about)
+        self.assertIn('"CopySupportEmailButton"', about)
+        self.assertNotIn('"CopySupportNameButton"', about)
+        self.assertNotIn('"CopyAllSupportButton"', about)
+        self.assertIn("Clipboard.SetText(value)", about)
+        self.assertNotIn('"SupportNameTextBox"', about)
+        self.assertNotIn('"SupportEmailTextBox"', about)
+        self.assertNotIn("CreateSelectableTextBox", about)
+        self.assertIn("FileVersionInfo", about)
+        self.assertIn("Assembly.GetExecutingAssembly()", about)
+        self.assertNotIn("1.9.3.0", about)
+        self.assertIn("new AboutDialog()", main_form)
+        self.assertIn('Compile Include="AboutDialog.cs"', project)
+
+    def test_desktop_ui_uses_shared_theme_and_borderless_folder_actions(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        theme = (source_root / "ToolboxTheme.cs").read_text(
+            encoding="utf-8"
+        )
+        main_form = (source_root / "MainForm.cs").read_text(
+            encoding="utf-8"
+        )
+        license_panel = (source_root / "LicensePanel.cs").read_text(
+            encoding="utf-8"
+        )
+        project = (source_root / "IiqWorksToolbox.csproj").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("internal static class ToolboxTheme", theme)
+        self.assertIn("ApplyButton", theme)
+        self.assertIn("PaintGridActionButton", theme)
+        self.assertIn("ToolboxButtonTone.Success", main_form)
+        self.assertIn("ToolboxButtonTone.Success", license_panel)
+        self.assertIn("PaintModeActionCell", license_panel)
+        self.assertIn("HeaderText = string.Empty", main_form)
+        self.assertIn("Width = 52", main_form)
+        self.assertIn(
+            'HeaderCell.ToolTipText =\n                "打开配置文件所在目录"',
+            main_form,
+        )
+        self.assertIn("ToolboxTheme.PaintFolderIcon", main_form)
+        self.assertIn("new Pen(color, 1.7F)", theme)
+        self.assertIn("ToolboxTheme.IconHover", main_form)
+        self.assertNotIn("folderFill", main_form)
+        self.assertIn('Compile Include="ToolboxTheme.cs"', project)
+
+        repository_panel = (source_root / "RepositoryPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        path_panel = (source_root / "PathSettingsPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("panel.Paint +=", repository_panel)
+        self.assertNotIn("pathTable.Paint +=", path_panel)
+
+        for panel_name in (
+            "RepositoryPanel.cs",
+            "OnlineRepositoryPanel.cs",
+            "LicensePanel.cs",
+            "PathSettingsPanel.cs",
+        ):
+            panel = (source_root / panel_name).read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("ToolboxTheme.CreateButton", panel)
+
+    def test_optional_dependencies_gate_cockpit_and_device_features(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        models = (source_root / "ToolboxModels.cs").read_text(
+            encoding="utf-8"
+        )
+        online = (source_root / "OnlineRepositoryPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        cockpit = (source_root / "CockpitRepository.cs").read_text(
+            encoding="utf-8"
+        )
+        paths = (source_root / "PathSettingsPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        device = (source_root / "DeviceManagerPanel.cs").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("get { return CockpitInstalled; }", models)
+        self.assertNotIn("CockpitInstalled ||", models)
+        self.assertIn("CockpitFeatureAvailable", online)
+        self.assertIn("Cockpit 未安装", online)
+        self.assertIn(
+            "未安装 iiQWorks.Cockpit 1.4，在线目录、登录和批量下载功能不可用。",
+            online,
+        )
+        self.assertIn("CockpitFeatureAvailable", cockpit)
+        self.assertIn("未安装 iiQWorks.Cockpit 1.4", cockpit)
+        self.assertIn("paths.CockpitInstalled", paths)
+        self.assertIn("paths.CockpitProductVersion", paths)
+        self.assertIn("currentStatus.Found", device)
+        self.assertIn("未安装 KUKA.DeviceManager", device)
+
+    def test_profile_management_ui_is_wired_to_real_crud_services(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        main_form = (source_root / "MainForm.cs").read_text(
+            encoding="utf-8"
+        )
+        dialog = (source_root / "ProfileManagementDialog.cs").read_text(
+            encoding="utf-8"
+        )
+        project = (source_root / "IiqWorksToolbox.csproj").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('Compile Include="ProfileManagementDialog.cs"', project)
+        self.assertIn("FormBorderStyle = FormBorderStyle.None", dialog)
+        self.assertIn("ProfileManagementDialog.TryGetName", main_form)
+        self.assertIn("ProfileManagementDialog.ConfirmDelete", main_form)
+        self.assertIn("service.CreateProfile", main_form)
+        self.assertIn("service.RenameProfile", main_form)
+        self.assertIn("service.DeleteProfile", main_form)
+        self.assertIn("createProfileButton.Click", main_form)
+        self.assertIn("renameProfileButton.Click", main_form)
+        self.assertIn("deleteProfileButton.Click", main_form)
 
     def test_license_parser_handles_real_key_shape_and_explicit_network_flag(
         self,
@@ -1315,6 +2291,132 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             ).attrib["ProfileName"],
             "Alpha",
         )
+
+    def test_create_empty_profile_is_valid_and_isolated(self) -> None:
+        alpha_before = (
+            self.sim_root / "OptionProfiles/Alpha.profile"
+        ).read_bytes()
+        result = self._run("--create-profile", "Empty_Test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"])
+        created = self.sim_root / "OptionProfiles/Empty_Test.profile"
+        self.assertTrue(created.is_file())
+        root = ET.parse(created).getroot()
+        self.assertEqual(root.tag, "OptionProfileConfiguration")
+        self.assertIsNotNone(root.find("./OptionPackages"))
+        self.assertEqual(
+            (self.sim_root / "OptionProfiles/Alpha.profile").read_bytes(),
+            alpha_before,
+        )
+
+    def test_clone_profile_copies_packages_without_changing_source(self) -> None:
+        source = self.sim_root / "OptionProfiles/Alpha.profile"
+        source_before = source.read_bytes()
+        result = self._run(
+            "--create-profile",
+            "Alpha_Copy",
+            "--source-profile",
+            "Alpha",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        clone = self.sim_root / "OptionProfiles/Alpha_Copy.profile"
+        self.assertTrue(clone.is_file())
+        self.assertEqual(clone.read_bytes(), source_before)
+        self.assertEqual(source.read_bytes(), source_before)
+
+    def test_rename_inactive_profile_preserves_content_and_backup(self) -> None:
+        source = self.sim_root / "OptionProfiles/Beta.profile"
+        source_before = source.read_bytes()
+        result = self._run(
+            "--rename-profile",
+            "Beta",
+            "--new-name",
+            "Production_Beta",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"])
+        renamed = self.sim_root / "OptionProfiles/Production_Beta.profile"
+        self.assertFalse(source.exists())
+        self.assertEqual(renamed.read_bytes(), source_before)
+        self.assertTrue(Path(payload["backupPath"]).is_file())
+        current = ET.parse(
+            self.sim_root / "AppConfig/1.3.0/app.config"
+        ).getroot()
+        self.assertEqual(
+            current.find(
+                "./OptionPackageHandlingConfigurationSection/OptionProfile"
+            ).attrib["ProfileName"],
+            "Alpha",
+        )
+
+    def test_rename_active_profile_updates_pointer_atomically(self) -> None:
+        source = self.sim_root / "OptionProfiles/Alpha.profile"
+        source_before = source.read_bytes()
+        result = self._run(
+            "--rename-profile",
+            "Alpha",
+            "--new-name",
+            "Line_A",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        renamed = self.sim_root / "OptionProfiles/Line_A.profile"
+        self.assertFalse(source.exists())
+        self.assertEqual(renamed.read_bytes(), source_before)
+        current = ET.parse(
+            self.sim_root / "AppConfig/1.3.0/app.config"
+        ).getroot()
+        self.assertEqual(
+            current.find(
+                "./OptionPackageHandlingConfigurationSection/OptionProfile"
+            ).attrib["ProfileName"],
+            "Line_A",
+        )
+
+    def test_delete_inactive_profile_keeps_recoverable_backup(self) -> None:
+        source = self.sim_root / "OptionProfiles/Beta.profile"
+        source_before = source.read_bytes()
+        result = self._run("--delete-profile", "Beta")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"])
+        self.assertFalse(source.exists())
+        backup = Path(payload["backupPath"])
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_bytes(), source_before)
+
+    def test_delete_active_and_unsafe_profile_names_are_rejected(self) -> None:
+        active = self.sim_root / "OptionProfiles/Alpha.profile"
+        active_before = active.read_bytes()
+        delete_active = self._run("--delete-profile", "Alpha")
+        self.assertNotEqual(delete_active.returncode, 0)
+        self.assertTrue(active.is_file())
+        self.assertEqual(active.read_bytes(), active_before)
+
+        unsafe = self._run("--create-profile", "../Outside")
+        self.assertNotEqual(unsafe.returncode, 0)
+        self.assertFalse((self.sim_root / "Outside.profile").exists())
+
+    def test_profile_crud_dry_run_does_not_change_files(self) -> None:
+        profiles = self.sim_root / "OptionProfiles"
+        before = {
+            item.name: item.read_bytes()
+            for item in profiles.glob("*.profile")
+        }
+        result = self._run(
+            "--rename-profile",
+            "Beta",
+            "--new-name",
+            "Would_Be_Renamed",
+            "--dry-run",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = {
+            item.name: item.read_bytes()
+            for item in profiles.glob("*.profile")
+        }
+        self.assertEqual(after, before)
 
     def test_kop_manifest_is_read_without_extracting(self) -> None:
         result = self._run("--inspect-kop", str(self.sample_kop))
@@ -1952,6 +3054,21 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(screenshot.is_file())
         self.assertGreater(screenshot.stat().st_size, 1000)
+
+    def test_license_notice_and_about_dialogs_render_offscreen(self) -> None:
+        for option, file_name in (
+            ("--license-notice-dialog", "license-notice.png"),
+            ("--about-dialog", "about.png"),
+        ):
+            screenshot = self.temp_dir / file_name
+            result = self._run(
+                "--screenshot",
+                str(screenshot),
+                option,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(screenshot.is_file())
+            self.assertGreater(screenshot.stat().st_size, 1000)
 
 
 if __name__ == "__main__":

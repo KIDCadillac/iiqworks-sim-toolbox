@@ -13,7 +13,6 @@ namespace IiqWorksToolbox
         private static readonly Color WindowColor = Color.FromArgb(15, 20, 27);
         private static readonly Color SurfaceColor = Color.FromArgb(25, 32, 42);
         private static readonly Color BorderColor = Color.FromArgb(49, 62, 76);
-        private static readonly Color OutlineColor = Color.FromArgb(234, 105, 34);
         private static readonly Color TextColor = Color.FromArgb(232, 239, 246);
         private static readonly Color MutedColor = Color.FromArgb(143, 158, 174);
         private static readonly Color AccentColor = Color.FromArgb(234, 105, 34);
@@ -50,19 +49,6 @@ namespace IiqWorksToolbox
             BackColor = SurfaceColor;
             BorderStyle = BorderStyle.None;
             Font = new Font("Microsoft YaHei UI", 9F);
-            Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (var border = new Pen(OutlineColor))
-                {
-                    e.Graphics.DrawRectangle(
-                        border,
-                        0,
-                        0,
-                        Math.Max(0, ClientSize.Width - 1),
-                        Math.Max(0, ClientSize.Height - 1));
-                }
-            };
-
             var title = NewLabel(
                 "软件包仓库管理",
                 12F,
@@ -647,23 +633,7 @@ namespace IiqWorksToolbox
 
         private static Button NewButton(string text, bool primary)
         {
-            var button = new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand,
-                Font = new Font(
-                    "Microsoft YaHei UI",
-                    9F,
-                    FontStyle.Bold),
-                BackColor = primary
-                    ? AccentColor
-                    : Color.FromArgb(38, 40, 44),
-                ForeColor = primary ? Color.White : TextColor,
-            };
-            button.FlatAppearance.BorderSize = primary ? 0 : 1;
-            button.FlatAppearance.BorderColor = BorderColor;
-            return button;
+            return ToolboxTheme.CreateButton(text, primary);
         }
     }
 }

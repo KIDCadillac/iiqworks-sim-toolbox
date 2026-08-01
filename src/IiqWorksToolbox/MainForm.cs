@@ -47,6 +47,10 @@ namespace IiqWorksToolbox
         private readonly DataGridView profileGrid;
         private readonly ListBox packageList;
         private readonly Button restoreProfileButton;
+        private readonly Button createProfileButton;
+        private readonly Button cloneProfileButton;
+        private readonly Button renameProfileButton;
+        private readonly Button deleteProfileButton;
         private readonly Button activateButton;
         private readonly Button productKeyModeButton;
         private readonly Button installPackageButton;
@@ -55,6 +59,7 @@ namespace IiqWorksToolbox
         private readonly RepositoryPanel repositoryPanel;
         private readonly OnlineRepositoryPanel onlineRepositoryPanel;
         private readonly LicensePanel licensePanel;
+        private readonly DeviceManagerPanel deviceManagerPanel;
         private PathSettingsPanel pathSettingsPanel;
         private readonly TabPage pathTab;
         private readonly TabControl rightTabs;
@@ -63,12 +68,17 @@ namespace IiqWorksToolbox
         private bool repositoryLoaded;
         private bool onlineRepositoryLoaded;
         private bool previewCaptureMode;
+        private bool formShown;
+        private bool licenseWorkspaceNoticeShowing;
+        private bool allowLicenseTabSelection;
+        private int pendingLicenseSection = -1;
         private bool refreshRunning;
         private bool refreshQueued;
         private bool repositoryRefreshQueued;
         private bool updateCheckRunning;
         private string queuedRefreshMessage;
         private string queuedSimVersion;
+        private int profileLocationHoverRow = -1;
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
@@ -366,6 +376,11 @@ namespace IiqWorksToolbox
                 BackColor = WindowColor,
                 Padding = new Padding(0, 10, 0, 0),
             };
+            var deviceManagerTab = new TabPage("设备诊断")
+            {
+                BackColor = WindowColor,
+                Padding = new Padding(0, 10, 0, 0),
+            };
             pathTab = new TabPage("路径设置")
             {
                 BackColor = WindowColor,
@@ -375,6 +390,7 @@ namespace IiqWorksToolbox
             rightTabs.TabPages.Add(repositoryTab);
             rightTabs.TabPages.Add(onlineRepositoryTab);
             rightTabs.TabPages.Add(licenseTab);
+            rightTabs.TabPages.Add(deviceManagerTab);
             rightTabs.TabPages.Add(pathTab);
 
             var kopCard = CreateCard();
@@ -458,13 +474,17 @@ namespace IiqWorksToolbox
             profileGrid.Columns.Add(new DataGridViewButtonColumn
             {
                 Name = "ProfileLocation",
-                HeaderText = "目录",
-                Width = 64,
+                HeaderText = string.Empty,
+                Width = 52,
                 FlatStyle = FlatStyle.Flat,
                 UseColumnTextForButtonValue = false,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
                 ToolTipText = "打开配置文件所在目录",
             });
+            profileGrid.Columns["ProfileLocation"].HeaderCell.Style.Alignment =
+                DataGridViewContentAlignment.MiddleCenter;
+            profileGrid.Columns["ProfileLocation"].HeaderCell.ToolTipText =
+                "打开配置文件所在目录";
             profileGrid.Columns.Add(new DataGridViewButtonColumn
             {
                 Name = "Action",
@@ -474,9 +494,19 @@ namespace IiqWorksToolbox
                 UseColumnTextForButtonValue = false,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
             });
-            profileGrid.SelectionChanged += delegate { ShowSelectedPackages(); };
+            profileGrid.SelectionChanged += delegate
+            {
+                ShowSelectedPackages();
+                UpdateProfileManagementButtons();
+            };
             profileGrid.CellContentClick += ProfileGridCellContentClick;
             profileGrid.CellPainting += PaintProfileActionCell;
+            profileGrid.CellMouseEnter += ProfileGridCellMouseEnter;
+            profileGrid.CellMouseLeave += ProfileGridCellMouseLeave;
+            profileGrid.MouseLeave += delegate
+            {
+                SetProfileLocationHoverRow(-1);
+            };
             kopCard.Controls.Add(profileGrid);
 
             var packageTitle = NewLabel(
@@ -511,6 +541,26 @@ namespace IiqWorksToolbox
             restoreProfileButton.Click += delegate { RestoreLastProfile(); };
             kopCard.Controls.Add(restoreProfileButton);
 
+            createProfileButton = CreateButton("新建", false);
+            createProfileButton.Size = new Size(72, 38);
+            createProfileButton.Click += delegate { CreateProfile(); };
+            kopCard.Controls.Add(createProfileButton);
+
+            cloneProfileButton = CreateButton("复制", false);
+            cloneProfileButton.Size = new Size(72, 38);
+            cloneProfileButton.Click += delegate { CloneSelectedProfile(); };
+            kopCard.Controls.Add(cloneProfileButton);
+
+            renameProfileButton = CreateButton("重命名", false);
+            renameProfileButton.Size = new Size(82, 38);
+            renameProfileButton.Click += delegate { RenameSelectedProfile(); };
+            kopCard.Controls.Add(renameProfileButton);
+
+            deleteProfileButton = CreateButton("删除", false);
+            deleteProfileButton.Size = new Size(72, 38);
+            deleteProfileButton.Click += delegate { DeleteSelectedProfile(); };
+            kopCard.Controls.Add(deleteProfileButton);
+
             installPackageButton = CreateButton("安装 .kop 到所选配置", true);
             installPackageButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             installPackageButton.Location = new Point(22, 523);
@@ -541,8 +591,26 @@ namespace IiqWorksToolbox
             {
                 var cardWidth = Math.Max(680, kopCard.ClientSize.Width);
                 var cardHeight = Math.Max(590, kopCard.ClientSize.Height);
+                var right = cardWidth - 22;
+                restoreProfileButton.Size = new Size(132, 38);
                 restoreProfileButton.Location = new Point(
-                    cardWidth - 182,
+                    right - restoreProfileButton.Width,
+                    18);
+                right = restoreProfileButton.Left - 8;
+                deleteProfileButton.Location = new Point(
+                    right - deleteProfileButton.Width,
+                    18);
+                right = deleteProfileButton.Left - 8;
+                renameProfileButton.Location = new Point(
+                    right - renameProfileButton.Width,
+                    18);
+                right = renameProfileButton.Left - 8;
+                cloneProfileButton.Location = new Point(
+                    right - cloneProfileButton.Width,
+                    18);
+                right = cloneProfileButton.Left - 8;
+                createProfileButton.Location = new Point(
+                    right - createProfileButton.Width,
                     18);
                 profileGrid.Size = new Size(
                     cardWidth - 44,
@@ -579,11 +647,14 @@ namespace IiqWorksToolbox
             onlineRepositoryTab.Controls.Add(onlineRepositoryPanel);
             licensePanel = new LicensePanel(service, SetOperationStatus);
             licenseTab.Controls.Add(licensePanel);
+            deviceManagerPanel = new DeviceManagerPanel(SetOperationStatus);
+            deviceManagerTab.Controls.Add(deviceManagerPanel);
             pathSettingsPanel = new PathSettingsPanel(
                 service.Paths,
                 SetOperationStatus);
             pathTab.Controls.Add(pathSettingsPanel);
 
+            rightTabs.Selecting += RightTabsSelecting;
             rightTabs.SelectedIndexChanged += async delegate
             {
                 if (rightTabs.SelectedIndex == 1 && !repositoryLoaded)
@@ -595,20 +666,20 @@ namespace IiqWorksToolbox
                     onlineRepositoryLoaded = true;
                     await onlineRepositoryPanel.RefreshAsync();
                 }
-                if (rightTabs.SelectedIndex == 3)
-                {
-                    ShowLicenseWorkspaceNotice();
-                }
             };
             EnableDoubleBuffering(this);
             Shown += async delegate
             {
+                formShown = true;
+                if (pendingLicenseSection >= 0)
+                {
+                    QueueLicenseWorkspaceNotice();
+                }
                 ToolboxAuditLog.Write(
                     "application",
                     "start",
                     true,
                     "工具箱已启动。");
-                ShowLicenseWorkspaceNotice();
                 if (!initialStatusLoaded)
                 {
                     RequestStatusRefresh(null, false);
@@ -619,17 +690,6 @@ namespace IiqWorksToolbox
                     await CheckForUpdatesAsync(true);
                 }
             };
-        }
-
-        private void ShowLicenseWorkspaceNotice()
-        {
-            if (rightTabs.SelectedIndex != 3 ||
-                previewCaptureMode ||
-                !Visible)
-            {
-                return;
-            }
-            LicenseOperationGuard.ShowWorkspaceNotice(this);
         }
 
         private async Task CheckForUpdatesAsync(bool silent)
@@ -828,36 +888,10 @@ namespace IiqWorksToolbox
 
         private void ShowToolboxHelp()
         {
-            var version = Assembly.GetExecutingAssembly()
-                .GetName()
-                .Version
-                .ToString();
-            MessageBox.Show(
-                this,
-                "iiQWorks.Sim 插件工具箱 " + version +
-                Environment.NewLine +
-                Environment.NewLine +
-                "功能：KOP 配置、软件包仓库、许可证与 Cockpit 批量下载。" +
-                Environment.NewLine +
-                Environment.NewLine +
-                "许可证安全规则：" +
-                Environment.NewLine +
-                "• 高风险操作必须等待 5 秒并输入密码 kuka。" +
-                Environment.NewLine +
-                "• 缓存 ZIP 可能含登录会话信息，请妥善保管。" +
-                Environment.NewLine +
-                "• 随意修改可能导致软件无法启动或许可证无法归还。" +
-                Environment.NewLine +
-                Environment.NewLine +
-                "维护与支持：梁晁旭" +
-                Environment.NewLine +
-                "chaoxu.liang@kuka.com" +
-                Environment.NewLine +
-                Environment.NewLine +
-                "操作记录保存在“日志”目录；日志不会记录产品密钥、密码或完整本机路径。",
-                "关于 iiQWorks.Sim 插件工具箱",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            using (var dialog = new AboutDialog())
+            {
+                dialog.ShowDialog(this);
+            }
         }
 
         private static void EnableDoubleBuffering(Control control)
@@ -1177,9 +1211,25 @@ namespace IiqWorksToolbox
 
         internal void ShowLicensePage(int section)
         {
-            rightTabs.SelectedIndex = 3;
-            licensePanel.RefreshMode();
-            licensePanel.ShowSection(section);
+            pendingLicenseSection = section;
+            if (previewCaptureMode)
+            {
+                allowLicenseTabSelection = true;
+                try
+                {
+                    rightTabs.SelectedIndex = 3;
+                }
+                finally
+                {
+                    allowLicenseTabSelection = false;
+                }
+                licensePanel.RefreshMode();
+                licensePanel.ShowSection(section);
+                pendingLicenseSection = -1;
+                return;
+            }
+
+            QueueLicenseWorkspaceNotice();
         }
 
         internal void ShowOnlineRepositoryPage(bool preview)
@@ -1192,9 +1242,21 @@ namespace IiqWorksToolbox
             }
         }
 
+        internal bool SelectOnlinePackageTypeForPreview(string packageType)
+        {
+            return onlineRepositoryPanel.SelectPackageTypeForPreview(
+                packageType);
+        }
+
         internal void ShowPathSettingsPage()
         {
+            rightTabs.SelectedIndex = 5;
+        }
+
+        internal void ShowDeviceManagerPage(int section)
+        {
             rightTabs.SelectedIndex = 4;
+            deviceManagerPanel.ShowSection(section);
         }
 
         internal void SelectProfileForPreview(string profileName)
@@ -1229,6 +1291,70 @@ namespace IiqWorksToolbox
                 service.ReadStatus(includeRepository),
                 null,
                 includeRepository);
+        }
+
+        private void RightTabsSelecting(
+            object sender,
+            TabControlCancelEventArgs e)
+        {
+            if (e.TabPageIndex != 3 ||
+                previewCaptureMode ||
+                allowLicenseTabSelection)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            pendingLicenseSection = -1;
+            QueueLicenseWorkspaceNotice();
+        }
+
+        private void QueueLicenseWorkspaceNotice()
+        {
+            if (previewCaptureMode ||
+                !formShown ||
+                licenseWorkspaceNoticeShowing)
+            {
+                return;
+            }
+
+            licenseWorkspaceNoticeShowing = true;
+            BeginInvoke(new Action(ShowLicenseWorkspaceNotice));
+        }
+
+        private void ShowLicenseWorkspaceNotice()
+        {
+            try
+            {
+                if (previewCaptureMode)
+                {
+                    return;
+                }
+
+                if (LicenseOperationGuard.ShowWorkspaceNotice(this))
+                {
+                    allowLicenseTabSelection = true;
+                    try
+                    {
+                        rightTabs.SelectedIndex = 3;
+                    }
+                    finally
+                    {
+                        allowLicenseTabSelection = false;
+                    }
+                    licensePanel.RefreshMode();
+                    if (pendingLicenseSection >= 0)
+                    {
+                        licensePanel.ShowSection(pendingLicenseSection);
+                    }
+                    return;
+                }
+            }
+            finally
+            {
+                pendingLicenseSection = -1;
+                licenseWorkspaceNoticeShowing = false;
+            }
         }
 
         private void RefreshStatus(string message)
@@ -1429,6 +1555,7 @@ namespace IiqWorksToolbox
             }
             licensePanel.RefreshMode();
             UpdatePackageButtons();
+            UpdateProfileManagementButtons();
 
             if (!string.IsNullOrWhiteSpace(currentStatus.Error))
             {
@@ -1518,6 +1645,156 @@ namespace IiqWorksToolbox
                     StringComparison.OrdinalIgnoreCase) &&
                 packageList.SelectedItem is OptionPackageInfo &&
                 !blocked;
+        }
+
+        private void UpdateProfileManagementButtons()
+        {
+            if (createProfileButton == null ||
+                cloneProfileButton == null ||
+                renameProfileButton == null ||
+                deleteProfileButton == null)
+            {
+                return;
+            }
+
+            var profile = GetSelectedProfile();
+            var blocked = currentStatus != null &&
+                currentStatus.BlockingProcesses.Count > 0;
+            var available = currentStatus != null &&
+                service.Paths.SimInstalled &&
+                !blocked;
+            var selectedValid = available &&
+                profile != null &&
+                string.IsNullOrWhiteSpace(profile.Error);
+
+            createProfileButton.Enabled = available;
+            cloneProfileButton.Enabled = selectedValid;
+            renameProfileButton.Enabled = selectedValid;
+            deleteProfileButton.Enabled = selectedValid &&
+                !string.Equals(
+                    profile.Name,
+                    currentStatus.ActiveProfile,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void CreateProfile()
+        {
+            string profileName;
+            if (!ProfileManagementDialog.TryGetName(
+                this,
+                "新建配置",
+                "创建一个不带附加软件包的配置。正式写入前会检查 Sim 进程和名称。",
+                SuggestProfileName("New_Profile"),
+                "创建",
+                out profileName))
+            {
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.CreateProfile(profileName, null, false));
+        }
+
+        private void CloneSelectedProfile()
+        {
+            var profile = GetSelectedProfile();
+            if (profile == null)
+            {
+                return;
+            }
+
+            string profileName;
+            if (!ProfileManagementDialog.TryGetName(
+                this,
+                "复制配置",
+                "原样复制“" + profile.Name +
+                "”，源配置不会被重新写入或改变。",
+                SuggestProfileName(profile.Name + "_copy"),
+                "复制",
+                out profileName))
+            {
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.CreateProfile(profileName, profile.Name, false));
+        }
+
+        private void RenameSelectedProfile()
+        {
+            var profile = GetSelectedProfile();
+            if (profile == null)
+            {
+                return;
+            }
+
+            string profileName;
+            if (!ProfileManagementDialog.TryGetName(
+                this,
+                "重命名配置",
+                "重命名“" + profile.Name +
+                "”。若它是活动配置，活动指针也会原子更新。",
+                profile.Name,
+                "重命名",
+                out profileName))
+            {
+                return;
+            }
+
+            if (string.Equals(
+                profile.Name,
+                profileName,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                SetOperationStatus("配置名称没有变化。", true);
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.RenameProfile(profile.Name, profileName, false));
+        }
+
+        private void DeleteSelectedProfile()
+        {
+            var profile = GetSelectedProfile();
+            if (profile == null ||
+                !ProfileManagementDialog.ConfirmDelete(this, profile.Name))
+            {
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.DeleteProfile(profile.Name, false));
+        }
+
+        private void CompleteProfileMutation(OperationResult result)
+        {
+            SetOperationStatus(result.Message, result.Success);
+            RefreshStatus(result.Success ? result.Message : null);
+        }
+
+        private string SuggestProfileName(string baseName)
+        {
+            var existing = currentStatus == null
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(
+                    currentStatus.Profiles.Select(item => item.Name),
+                    StringComparer.OrdinalIgnoreCase);
+            if (!existing.Contains(baseName))
+            {
+                return baseName;
+            }
+
+            for (var index = 2; index < 1000; index++)
+            {
+                var candidate = baseName + "_" + index;
+                if (!existing.Contains(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return baseName + "_" + DateTime.Now.ToString("yyyyMMddHHmmss");
         }
 
         private async Task InstallPackageAsync()
@@ -1690,42 +1967,15 @@ namespace IiqWorksToolbox
                 Math.Max(20, e.CellBounds.Width - 30),
                 Math.Max(20, e.CellBounds.Height - 14));
 
-            var fillColor = current
-                ? Color.FromArgb(31, 91, 72)
-                : blocked
-                    ? Color.FromArgb(40, 49, 59)
-                    : Color.FromArgb(96, 50, 27);
-            var borderColor = current
-                ? SuccessColor
-                : blocked
-                    ? BorderColor
-                    : AccentColor;
-            var textColor = blocked ? MutedColor : Color.White;
-
-            using (var path = CreateRoundedRectangle(buttonBounds, 4))
-            using (var fill = new SolidBrush(fillColor))
-            using (var border = new Pen(borderColor))
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(border, path);
-            }
-
-            using (var font = new Font(
-                "Microsoft YaHei UI",
-                8.5F,
-                FontStyle.Bold))
-            {
-                TextRenderer.DrawText(
-                    e.Graphics,
-                    text,
-                    font,
-                    buttonBounds,
-                    textColor,
-                    TextFormatFlags.HorizontalCenter |
-                    TextFormatFlags.VerticalCenter |
-                    TextFormatFlags.EndEllipsis);
-            }
+            ToolboxTheme.PaintGridActionButton(
+                e.Graphics,
+                buttonBounds,
+                text,
+                current
+                    ? ToolboxButtonTone.Success
+                    : blocked
+                        ? ToolboxButtonTone.Disabled
+                        : ToolboxButtonTone.Secondary);
             e.Handled = true;
         }
 
@@ -1734,71 +1984,85 @@ namespace IiqWorksToolbox
         {
             e.PaintBackground(e.ClipBounds, true);
 
-            var buttonBounds = new Rectangle(
-                e.CellBounds.Left + 10,
-                e.CellBounds.Top + 7,
-                Math.Max(20, e.CellBounds.Width - 20),
-                Math.Max(20, e.CellBounds.Height - 14));
             var row = profileGrid.Rows[e.RowIndex];
             var profile = row.Tag as KopProfileInfo;
             var available =
                 profile != null &&
                 !string.IsNullOrWhiteSpace(profile.FilePath);
 
-            using (var path = CreateRoundedRectangle(buttonBounds, 4))
-            using (var fill = new SolidBrush(
-                available
-                    ? Color.FromArgb(54, 39, 29)
-                    : Color.FromArgb(40, 49, 59)))
-            using (var border = new Pen(
-                available ? AccentColor : BorderColor))
+            var hoverBounds = ToolboxTheme.CenterSquare(
+                e.CellBounds,
+                ToolboxTheme.IconButtonSize);
+            if (available && profileLocationHoverRow == e.RowIndex)
             {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(border, path);
-            }
-
-            var iconWidth = 20;
-            var iconHeight = 15;
-            var iconLeft =
-                buttonBounds.Left + (buttonBounds.Width - iconWidth) / 2;
-            var iconTop =
-                buttonBounds.Top + (buttonBounds.Height - iconHeight) / 2;
-            using (var folderPath = new GraphicsPath())
-            {
-                folderPath.AddPolygon(new[]
+                using (var hoverPath =
+                    CreateRoundedRectangle(hoverBounds, 5))
+                using (var hoverFill =
+                    new SolidBrush(ToolboxTheme.IconHover))
                 {
-                    new Point(iconLeft, iconTop + 3),
-                    new Point(iconLeft + 7, iconTop + 3),
-                    new Point(iconLeft + 10, iconTop + 6),
-                    new Point(iconLeft + iconWidth, iconTop + 6),
-                    new Point(iconLeft + iconWidth, iconTop + iconHeight),
-                    new Point(iconLeft, iconTop + iconHeight),
-                });
-                folderPath.CloseFigure();
-
-                using (var folderFill = new SolidBrush(
-                    available ? AccentColor : MutedColor))
-                using (var folderBorder = new Pen(
-                    available ? Color.FromArgb(255, 154, 79) : BorderColor))
-                {
-                    e.Graphics.FillPath(folderFill, folderPath);
-                    e.Graphics.DrawPath(folderBorder, folderPath);
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    e.Graphics.FillPath(hoverFill, hoverPath);
                 }
             }
 
-            using (var folderLip = new Pen(
-                available ? Color.FromArgb(255, 190, 138) : BorderColor))
-            {
-                e.Graphics.DrawLine(
-                    folderLip,
-                    iconLeft + 2,
-                    iconTop + 8,
-                    iconLeft + iconWidth - 2,
-                    iconTop + 8);
-            }
+            var iconColor = !available
+                ? Color.FromArgb(83, 94, 106)
+                : profileLocationHoverRow == e.RowIndex
+                    ? ToolboxTheme.Text
+                    : ToolboxTheme.Muted;
+
+            ToolboxTheme.PaintFolderIcon(
+                e.Graphics,
+                hoverBounds,
+                iconColor);
 
             e.Handled = true;
+        }
+
+        private void ProfileGridCellMouseEnter(
+            object sender,
+            DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex >= 0 &&
+                e.ColumnIndex ==
+                profileGrid.Columns["ProfileLocation"].Index)
+            {
+                SetProfileLocationHoverRow(e.RowIndex);
+                profileGrid.Cursor = Cursors.Hand;
+            }
+        }
+
+        private void ProfileGridCellMouseLeave(
+            object sender,
+            DataGridViewCellEventArgs e)
+        {
+            if (e.ColumnIndex ==
+                profileGrid.Columns["ProfileLocation"].Index)
+            {
+                SetProfileLocationHoverRow(-1);
+                profileGrid.Cursor = Cursors.Default;
+            }
+        }
+
+        private void SetProfileLocationHoverRow(int rowIndex)
+        {
+            if (profileLocationHoverRow == rowIndex)
+            {
+                return;
+            }
+
+            var columnIndex =
+                profileGrid.Columns["ProfileLocation"].Index;
+            var previous = profileLocationHoverRow;
+            profileLocationHoverRow = rowIndex;
+            if (previous >= 0 && previous < profileGrid.Rows.Count)
+            {
+                profileGrid.InvalidateCell(columnIndex, previous);
+            }
+            if (rowIndex >= 0 && rowIndex < profileGrid.Rows.Count)
+            {
+                profileGrid.InvalidateCell(columnIndex, rowIndex);
+            }
         }
 
         private static GraphicsPath CreateRoundedRectangle(
@@ -2167,25 +2431,12 @@ namespace IiqWorksToolbox
 
         private static Panel CreateCard()
         {
-            var card = new Panel
+            return new Panel
             {
                 Dock = DockStyle.Fill,
                 BackColor = CardColor,
                 BorderStyle = BorderStyle.None,
             };
-            card.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (var border = new Pen(OutlineColor))
-                {
-                    e.Graphics.DrawRectangle(
-                        border,
-                        0,
-                        0,
-                        Math.Max(0, card.ClientSize.Width - 1),
-                        Math.Max(0, card.ClientSize.Height - 1));
-                }
-            };
-            return card;
         }
 
         private static void AddCardHeader(
@@ -2238,18 +2489,7 @@ namespace IiqWorksToolbox
 
         private static Button CreateButton(string text, bool primary)
         {
-            var button = new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand,
-                Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold),
-                BackColor = primary ? AccentColor : Color.FromArgb(38, 40, 44),
-                ForeColor = primary ? Color.White : TextColor,
-            };
-            button.FlatAppearance.BorderSize = primary ? 0 : 1;
-            button.FlatAppearance.BorderColor = BorderColor;
-            return button;
+            return ToolboxTheme.CreateButton(text, primary);
         }
 
         private static Icon LoadApplicationIcon()

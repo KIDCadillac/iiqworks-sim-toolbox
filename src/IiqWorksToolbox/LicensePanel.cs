@@ -966,8 +966,38 @@ namespace IiqWorksToolbox
                     available - 150 - 66 - 124);
             };
             grid.Resize += delegate { fitColumns(); };
+            grid.CellPainting += PaintModeActionCell;
             fitColumns();
             return grid;
+        }
+
+        private static void PaintModeActionCell(
+            object sender,
+            DataGridViewCellPaintingEventArgs e)
+        {
+            var grid = sender as DataGridView;
+            if (grid == null ||
+                e.RowIndex < 0 ||
+                e.ColumnIndex != grid.Columns["Action"].Index)
+            {
+                return;
+            }
+
+            e.PaintBackground(e.ClipBounds, true);
+            var text = Convert.ToString(e.FormattedValue) ?? string.Empty;
+            var buttonBounds = new Rectangle(
+                e.CellBounds.Left + 11,
+                e.CellBounds.Top + 5,
+                Math.Max(20, e.CellBounds.Width - 22),
+                Math.Max(20, e.CellBounds.Height - 10));
+            ToolboxTheme.PaintGridActionButton(
+                e.Graphics,
+                buttonBounds,
+                text,
+                text == "当前模式"
+                    ? ToolboxButtonTone.Success
+                    : ToolboxButtonTone.Secondary);
+            e.Handled = true;
         }
 
         private void DrawNavigationTab(object sender, DrawItemEventArgs e)
@@ -1063,21 +1093,7 @@ namespace IiqWorksToolbox
 
         private static Button NewButton(string text, bool accent)
         {
-            return new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = accent
-                    ? AccentColor
-                    : Color.FromArgb(38, 40, 44),
-                ForeColor = Color.White,
-                FlatAppearance =
-                {
-                    BorderSize = accent ? 0 : 1,
-                    BorderColor = Color.FromArgb(49, 62, 76),
-                },
-                Cursor = Cursors.Hand,
-            };
+            return ToolboxTheme.CreateButton(text, accent);
         }
     }
 }

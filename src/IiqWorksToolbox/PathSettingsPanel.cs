@@ -10,7 +10,6 @@ namespace IiqWorksToolbox
     {
         private static readonly Color WindowColor = Color.FromArgb(15, 20, 27);
         private static readonly Color CardColor = Color.FromArgb(25, 32, 42);
-        private static readonly Color OutlineColor = Color.FromArgb(234, 105, 34);
         private static readonly Color TextColor = Color.FromArgb(232, 239, 246);
         private static readonly Color MutedColor = Color.FromArgb(143, 158, 174);
         private static readonly Color SuccessColor = Color.FromArgb(48, 185, 139);
@@ -75,18 +74,6 @@ namespace IiqWorksToolbox
             {
                 pathTable.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
             }
-            pathTable.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (var border = new Pen(OutlineColor))
-                {
-                    e.Graphics.DrawRectangle(
-                        border,
-                        0,
-                        0,
-                        Math.Max(0, pathTable.ClientSize.Width - 1),
-                        Math.Max(0, pathTable.ClientSize.Height - 1));
-                }
-            };
             Controls.Add(pathTable);
 
             simRootText = AddPathRow(
@@ -127,9 +114,13 @@ namespace IiqWorksToolbox
             cockpitServiceText = AddPathRow(
                 pathTable,
                 5,
-                "Cockpit 后台服务",
+                "iiQWorks.Cockpit " +
+                    (string.IsNullOrWhiteSpace(paths.CockpitProductVersion)
+                        ? "未安装"
+                        : paths.CockpitProductVersion) +
+                    " 后台服务",
                 paths.CockpitServicePath,
-                paths.CockpitServiceFound,
+                paths.CockpitInstalled,
                 true);
 
             var save = NewButton("保存并重新启动工具箱", true);
@@ -339,21 +330,7 @@ namespace IiqWorksToolbox
 
         private static Button NewButton(string text, bool accent)
         {
-            return new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = accent
-                    ? AccentColor
-                    : Color.FromArgb(38, 40, 44),
-                ForeColor = Color.White,
-                FlatAppearance =
-                {
-                    BorderSize = accent ? 0 : 1,
-                    BorderColor = Color.FromArgb(49, 62, 76),
-                },
-                Cursor = Cursors.Hand,
-            };
+            return ToolboxTheme.CreateButton(text, accent);
         }
     }
 }
