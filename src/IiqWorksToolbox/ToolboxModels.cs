@@ -1087,6 +1087,7 @@ namespace IiqWorksToolbox
             private set;
         }
         internal List<string> BlockingProcesses { get; private set; }
+        internal int VisualComponentsEngineProcessCount { get; set; }
         internal bool? CredentialLicensingEnabled { get; set; }
         internal string RepositoryError { get; set; }
         internal string Error { get; set; }

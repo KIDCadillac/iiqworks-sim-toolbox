@@ -1,18 +1,24 @@
 [CmdletBinding()]
-param(
-    [switch] $SkipTests
-)
+param()
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
+$gitStatus = @(
+    & git -C $repoRoot status --porcelain --untracked-files=all
+)
+if ($LASTEXITCODE -ne 0) {
+    throw 'Unable to verify the Git working tree before release.'
+}
+if ($gitStatus.Count -gt 0) {
+    throw 'Release must be generated from a clean Git working tree.'
+}
+
 & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release
 
-if (-not $SkipTests) {
-    & python (Join-Path $repoRoot 'tests\test_toolbox.py') -v
-    if ($LASTEXITCODE -ne 0) {
-        throw "Integration tests failed with exit code $LASTEXITCODE."
-    }
+& python (Join-Path $repoRoot 'tests\test_toolbox.py') -v
+if ($LASTEXITCODE -ne 0) {
+    throw "Integration tests failed with exit code $LASTEXITCODE."
 }
 
 & (Join-Path $PSScriptRoot 'package.ps1') -SkipBuild | Out-Host
@@ -36,6 +42,9 @@ if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) {
 $package = Get-Item -LiteralPath $packagePath
 $sha256 = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash
 $tag = "v$version"
+if (& git -C $repoRoot tag --list $tag) {
+    throw "Release tag already exists locally: $tag"
+}
 $releaseUrl = (
     'https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/tag/' +
     $tag
@@ -62,17 +71,16 @@ $manifest = [ordered] @{
     targetFramework = '.NET Framework 4.8'
     minimumWindows = 'Windows 10'
     notes = @(
-        'Online repository type filters and complete package details.'
-        'GitHub updater with two SHA-256 checks and rollback.'
-        'Preview tests no longer show license warning dialogs.'
+        'Fixed Cockpit batch downloads with the official progress, submit, cancel and validation lifecycle.'
+        'Added fail-closed cleanup for explicitly selected residual VisualComponents.Engine processes.'
+        'Restricted KDM discovery to the official Controller Manager workspace with explicit host and instance binding.'
     )
 }
 
-$updateRoot = Join-Path $repoRoot 'update'
-New-Item -ItemType Directory -Path $updateRoot -Force | Out-Null
+$candidateManifestPath = Join-Path $repoRoot 'dist\candidate-latest.json'
 $manifest |
     ConvertTo-Json -Depth 6 |
-    Set-Content -LiteralPath (Join-Path $updateRoot 'latest.json') `
+    Set-Content -LiteralPath $candidateManifestPath `
         -Encoding UTF8
 
 $checksumLine = "$sha256  $packageName"
@@ -85,6 +93,6 @@ Set-Content -LiteralPath (Join-Path $repoRoot 'dist\SHA256SUMS.txt') `
     Tag = $tag
     Package = $package.FullName
     PackageSha256 = $sha256
-    UpdateManifest = Join-Path $updateRoot 'latest.json'
+    CandidateUpdateManifest = $candidateManifestPath
     Checksums = Join-Path $repoRoot 'dist\SHA256SUMS.txt'
 }

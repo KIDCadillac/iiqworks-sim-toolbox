@@ -102,7 +102,12 @@ Every mutation:
 - writes through a same-directory temporary file;
 - rereads the result and restores the backup if verification fails.
 
-The tool never terminates another process. License keys are cleared from the UI
+The only process-termination feature is an explicit, default-cancel cleanup of
+residual `VisualComponents.Engine` instances after the engineering project has
+been saved and closed. It never targets Launcher, Headless, SimScriptRunner,
+lookalikes, or unselected instances, and it revalidates user, exact name,
+approved Sim path, session, and start time immediately before termination.
+License keys are cleared from the UI
 and are never saved or written to the application log. Status output masks
 all detected product keys. Every license mutation requires the exact lowercase
 operator password `kuka`; elevated helper calls additionally require a

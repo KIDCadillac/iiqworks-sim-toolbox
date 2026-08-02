@@ -82,7 +82,10 @@ namespace IiqWorksToolbox
 
             try
             {
-                status.BlockingProcesses.AddRange(GetBlockingProcesses());
+                var blockingProcesses = GetBlockingProcesses();
+                status.BlockingProcesses.AddRange(blockingProcesses);
+                status.VisualComponentsEngineProcessCount =
+                    GetVisualComponentsEngineProcesses().Count;
                 status.CredentialLicensingEnabled = ReadCredentialLicensingMode();
             }
             catch (Exception ex)

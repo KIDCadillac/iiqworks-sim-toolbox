@@ -58,6 +58,94 @@ namespace IiqWorksToolbox
         private static int MainCore(string[] args)
         {
             var options = ParseArguments(args);
+            if (options.ContainsKey("self-test-cockpit-version-match"))
+            {
+                var matches = ToolboxService.CockpitVersionEquals(
+                    GetOption(options, "embedded-version"),
+                    GetOption(options, "requested-version"));
+                Console.WriteLine(
+                    new JavaScriptSerializer().Serialize(new
+                    {
+                        matches,
+                    }));
+                return 0;
+            }
+            if (options.ContainsKey("self-test-vc-engine-policy"))
+            {
+                var allowedRoot = Path.Combine(
+                    Path.GetTempPath(),
+                    "iiqworks-vc-policy",
+                    "iiQWorks.Sim 1.3");
+                var executablePath = Path.Combine(
+                    allowedRoot,
+                    "VisualComponents.Engine.exe");
+                const int expectedSession = 7;
+                const long expectedStartTime = 638900000000000000L;
+                var roots = new[] { allowedRoot };
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new
+                {
+                    exactAccepted = VisualComponentsProcessControl
+                        .IsEligibleVisualComponentsEngineTarget(
+                            "VisualComponents.Engine",
+                            executablePath,
+                            expectedSession,
+                            expectedStartTime,
+                            expectedSession,
+                            expectedStartTime,
+                            roots),
+                    similarNameRejected = !VisualComponentsProcessControl
+                        .IsEligibleVisualComponentsEngineTarget(
+                            "VisualComponents.Engine.Launcher",
+                            executablePath,
+                            expectedSession,
+                            expectedStartTime,
+                            expectedSession,
+                            expectedStartTime,
+                            roots),
+                    wrongSessionRejected = !VisualComponentsProcessControl
+                        .IsEligibleVisualComponentsEngineTarget(
+                            "VisualComponents.Engine",
+                            executablePath,
+                            expectedSession + 1,
+                            expectedStartTime,
+                            expectedSession,
+                            expectedStartTime,
+                            roots),
+                    startTimeMismatchRejected = !VisualComponentsProcessControl
+                        .IsEligibleVisualComponentsEngineTarget(
+                            "VisualComponents.Engine",
+                            executablePath,
+                            expectedSession,
+                            expectedStartTime + 1,
+                            expectedSession,
+                            expectedStartTime,
+                            roots),
+                    outsideInstallRejected = !VisualComponentsProcessControl
+                        .IsEligibleVisualComponentsEngineTarget(
+                            "VisualComponents.Engine",
+                            Path.Combine(
+                                Path.GetTempPath(),
+                                "outside",
+                                "VisualComponents.Engine.exe"),
+                            expectedSession,
+                            expectedStartTime,
+                            expectedSession,
+                            expectedStartTime,
+                            roots),
+                    prefixTrapRejected = !VisualComponentsProcessControl
+                        .IsEligibleVisualComponentsEngineTarget(
+                            "VisualComponents.Engine",
+                            Path.Combine(
+                                allowedRoot + "-old",
+                                "VisualComponents.Engine.exe"),
+                            expectedSession,
+                            expectedStartTime,
+                            expectedSession,
+                            expectedStartTime,
+                            roots),
+                }));
+                return 0;
+            }
             if (options.ContainsKey("check-update") ||
                 options.ContainsKey("download-update"))
             {
@@ -93,6 +181,70 @@ namespace IiqWorksToolbox
                 GetOption(options, "repository-root"),
                 GetOption(options, "sim-version"));
             var service = new ToolboxService(paths);
+
+            if (options.ContainsKey("vc-engine-stop-helper"))
+            {
+                var targetSpecification = GetOption(
+                    options,
+                    "vc-engine-targets");
+                var expectedSessionText = GetOption(
+                    options,
+                    "vc-engine-session");
+                var authorizationPath = GetOption(
+                    options,
+                    "vc-engine-auth");
+                if (!VisualComponentsEngineStopAuthorization
+                    .ValidateAndConsume(
+                        authorizationPath,
+                        targetSpecification,
+                        expectedSessionText,
+                        paths.SimInstallRoot))
+                {
+                    var unauthorized = OperationResult.Fail(
+                        "缺少、无效或已过期的一次性 VC 进程操作授权。");
+                    ToolboxAuditLog.Record(
+                        "process",
+                        "force-stop-vc-engine",
+                        unauthorized,
+                        8);
+                    Console.WriteLine(SerializeResult(unauthorized));
+                    return 8;
+                }
+
+                int expectedSessionId;
+                IList<VisualComponentsEngineProcessInfo> targets;
+                if (!int.TryParse(
+                        expectedSessionText,
+                        out expectedSessionId) ||
+                    !VisualComponentsProcessControl
+                        .TryParseTargetSpecification(
+                            targetSpecification,
+                            out targets))
+                {
+                    var invalid = OperationResult.Fail(
+                        "VC 进程目标参数无效，未执行结束操作。");
+                    ToolboxAuditLog.Record(
+                        "process",
+                        "force-stop-vc-engine",
+                        invalid,
+                        8);
+                    Console.WriteLine(SerializeResult(invalid));
+                    return 8;
+                }
+
+                var stopResult = service
+                    .ForceStopVisualComponentsEngineProcesses(
+                        targets,
+                        expectedSessionId);
+                var operationResult = stopResult.ToOperationResult();
+                ToolboxAuditLog.Record(
+                    "process",
+                    "force-stop-vc-engine",
+                    operationResult,
+                    null);
+                Console.WriteLine(SerializeResult(operationResult));
+                return operationResult.Success ? 0 : 2;
+            }
 
             if (options.ContainsKey("self-test-device-selection-state"))
             {
@@ -474,12 +626,33 @@ namespace IiqWorksToolbox
                         Tags = ReadJsonStrings(value, "tags"),
                     })
                     .ToArray();
-                var result = service.DownloadCockpitPackages(
-                    selections,
-                    null,
-                    System.Threading.CancellationToken.None);
-                Console.WriteLine(SerializeCockpitBatch(result));
-                return result.Success ? 0 : 7;
+                var cancellation =
+                    new System.Threading.CancellationTokenSource();
+                try
+                {
+                    int cancelAfterMilliseconds;
+                    if (int.TryParse(
+                            GetOption(
+                                options,
+                                "cockpit-cancel-after-ms"),
+                            out cancelAfterMilliseconds) &&
+                        cancelAfterMilliseconds > 0)
+                    {
+                        cancellation.CancelAfter(cancelAfterMilliseconds);
+                    }
+                    var result = service.DownloadCockpitPackages(
+                        selections,
+                        null,
+                        cancellation.Token);
+                    Console.WriteLine(SerializeCockpitBatch(result));
+                    return result.Success
+                        ? 0
+                        : result.Cancelled ? 8 : 7;
+                }
+                finally
+                {
+                    cancellation.Dispose();
+                }
             }
 
             if (options.ContainsKey("create-profile"))
@@ -758,6 +931,10 @@ namespace IiqWorksToolbox
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (options.ContainsKey("self-test-online-refresh"))
+            {
+                return RunOnlineRefreshProbe(service);
+            }
             using (var form = new MainForm(service))
             {
                 if (options.ContainsKey("screenshot"))
@@ -1124,6 +1301,7 @@ namespace IiqWorksToolbox
             return new JavaScriptSerializer().Serialize(new
             {
                 success = result.Success,
+                cancelled = result.Cancelled,
                 completed = result.Completed,
                 failed = result.Failed,
                 items = result.Items.Select(item => new
@@ -1139,6 +1317,10 @@ namespace IiqWorksToolbox
                     hashVerified = item.HashVerified,
                     embeddedVersionVerified =
                         item.EmbeddedVersionVerified,
+                    progressCompleted = item.ProgressCompleted,
+                    progressFallbackUsed = item.ProgressFallbackUsed,
+                    cancelled = item.Cancelled,
+                    failureStage = item.FailureStage,
                     message = item.Message,
                 }).ToArray(),
             });
@@ -1152,6 +1334,44 @@ namespace IiqWorksToolbox
                 paths,
                 false,
                 authorizationPath);
+        }
+
+        internal static ProcessStartInfo
+            CreateElevatedVisualComponentsStopStartInfo(
+                ToolboxPaths paths,
+                IEnumerable<VisualComponentsEngineProcessInfo> targets,
+                int expectedSessionId,
+                string authorizationPath)
+        {
+            var executable = Process.GetCurrentProcess().MainModule.FileName;
+            var arguments = new StringBuilder();
+            arguments.Append("--vc-engine-stop-helper");
+            arguments.Append(" --vc-engine-targets ");
+            arguments.Append(Quote(
+                VisualComponentsProcessControl.SerializeTargetSpecification(
+                    targets)));
+            arguments.Append(" --vc-engine-session ");
+            arguments.Append(expectedSessionId.ToString(
+                System.Globalization.CultureInfo.InvariantCulture));
+            arguments.Append(" --vc-engine-auth ");
+            arguments.Append(Quote(authorizationPath));
+            arguments.Append(" --sim-install-root ");
+            arguments.Append(Quote(paths.SimInstallRoot));
+            if (!string.IsNullOrWhiteSpace(paths.SimVersion))
+            {
+                arguments.Append(" --sim-version ");
+                arguments.Append(Quote(paths.SimVersion));
+            }
+
+            return new ProcessStartInfo
+            {
+                FileName = executable,
+                Arguments = arguments.ToString(),
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = Path.GetDirectoryName(executable),
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
         }
 
         internal static ProcessStartInfo CreateElevatedLicenseModeSwitchStartInfo(
@@ -1184,6 +1404,55 @@ namespace IiqWorksToolbox
                 Verb = "runas",
                 WorkingDirectory = Path.GetDirectoryName(executable),
             };
+        }
+
+        private static int RunOnlineRefreshProbe(ToolboxService service)
+        {
+            var refreshCompleted = false;
+            var downloadButtonEnabled = false;
+            string errorType = null;
+            using (var host = new Form
+            {
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-32000, -32000),
+                ShowInTaskbar = false,
+                Width = 1200,
+                Height = 800,
+            })
+            {
+                var panel = new OnlineRepositoryPanel(
+                    service,
+                    delegate { });
+                panel.Dock = DockStyle.Fill;
+                host.Controls.Add(panel);
+                host.Shown += async delegate
+                {
+                    try
+                    {
+                        await panel.RefreshAsync();
+                        refreshCompleted = true;
+                        downloadButtonEnabled =
+                            panel.IsBatchDownloadEnabledForTesting;
+                    }
+                    catch (Exception ex)
+                    {
+                        errorType = ex.GetType().Name;
+                    }
+                    finally
+                    {
+                        host.Close();
+                    }
+                };
+                Application.Run(host);
+            }
+
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new
+            {
+                refreshCompleted,
+                downloadButtonEnabled,
+                errorType,
+            }));
+            return refreshCompleted && downloadButtonEnabled ? 0 : 13;
         }
 
         private static void CaptureFormOffscreen(

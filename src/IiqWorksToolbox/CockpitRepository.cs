@@ -141,12 +141,17 @@ namespace IiqWorksToolbox
         internal bool FileExists { get; set; }
         internal bool HashVerified { get; set; }
         internal bool EmbeddedVersionVerified { get; set; }
+        internal bool ProgressCompleted { get; set; }
+        internal bool ProgressFallbackUsed { get; set; }
+        internal bool Cancelled { get; set; }
+        internal string FailureStage { get; set; }
         internal string Message { get; set; }
     }
 
     internal sealed class CockpitBatchDownloadResult
     {
         internal bool Success { get; set; }
+        internal bool Cancelled { get; set; }
         internal int Completed { get; set; }
         internal int Failed { get; set; }
         internal List<CockpitDownloadItemResult> Items { get; private set; }
@@ -1228,10 +1233,20 @@ namespace IiqWorksToolbox
             var batch = new CockpitBatchDownloadResult();
             for (var index = 0; index < requested.Count; index++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var result = DownloadCockpitPackage(requested[index]);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    batch.Cancelled = true;
+                    break;
+                }
+                var result = DownloadCockpitPackageOfficial(
+                    requested[index],
+                    cancellationToken);
                 batch.Items.Add(result);
-                if (result.Success)
+                if (result.Cancelled)
+                {
+                    batch.Cancelled = true;
+                }
+                else if (result.Success)
                 {
                     batch.Completed++;
                 }
@@ -1243,101 +1258,16 @@ namespace IiqWorksToolbox
                 {
                     progress(result, index + 1, requested.Count);
                 }
+                if (batch.Cancelled)
+                {
+                    break;
+                }
             }
-            batch.Success = requested.Count > 0 && batch.Failed == 0;
+            batch.Success = requested.Count > 0 &&
+                !batch.Cancelled &&
+                batch.Failed == 0 &&
+                batch.Completed == requested.Count;
             return batch;
-        }
-
-        private CockpitDownloadItemResult DownloadCockpitPackage(
-            CockpitDownloadSelection selection)
-        {
-            var result = new CockpitDownloadItemResult
-            {
-                Identifier = selection.Identifier,
-                DisplayName = selection.DisplayName,
-                Version = selection.Version,
-                Type = selection.Type,
-            };
-            try
-            {
-                if (string.IsNullOrWhiteSpace(selection.Identifier) ||
-                    string.IsNullOrWhiteSpace(selection.Version))
-                {
-                    throw new InvalidOperationException("软件包标识和精确版本不能为空。");
-                }
-
-                var requestItem = new Dictionary<string, object>
-                {
-                    { "fileName", selection.FileName ?? string.Empty },
-                    { "id", selection.Identifier },
-                    { "name", selection.DisplayName ?? selection.Identifier },
-                    { "version", selection.Version },
-                    { "itemType", selection.Type ?? "kop" },
-                    { "tags", selection.Tags ?? new string[0] },
-                };
-                var request = new Dictionary<string, object>
-                {
-                    {
-                        "itemsToDownload",
-                        new object[] { requestItem }
-                    },
-                };
-                var downloadId = Guid.NewGuid().ToString("D");
-                var payload = PostCockpitJson(
-                    GetCockpitRepositoryBase() +
-                    "/DownloadPackage?downloadId=" +
-                    Uri.EscapeDataString(downloadId),
-                    request);
-                var responseItems = AsList(payload);
-                var response = responseItems.Count > 0
-                    ? AsMap(responseItems[0])
-                    : AsMap(payload);
-                result.TargetFilePath = ReadString(
-                    response,
-                    "targetFilePath",
-                    "TargetFilePath");
-                result.Sha256 = ReadString(response, "sha256", "Sha256");
-                result.FileExists =
-                    !string.IsNullOrWhiteSpace(result.TargetFilePath) &&
-                    File.Exists(result.TargetFilePath);
-                if (!result.FileExists)
-                {
-                    result.Message = "Cockpit 未返回可用的本地文件。";
-                    return result;
-                }
-
-                var actualHash = ComputeSha256(result.TargetFilePath);
-                result.HashVerified = string.IsNullOrWhiteSpace(result.Sha256) ||
-                    string.Equals(
-                        actualHash,
-                        result.Sha256,
-                        StringComparison.OrdinalIgnoreCase);
-                result.Sha256 = actualHash;
-
-                result.EmbeddedVersionVerified = true;
-                if (string.Equals(
-                    Path.GetExtension(result.TargetFilePath),
-                    ".kop",
-                    StringComparison.OrdinalIgnoreCase))
-                {
-                    var manifest = ReadKopManifest(result.TargetFilePath);
-                    result.EmbeddedVersionVerified = VersionEquals(
-                        manifest.Version,
-                        selection.Version);
-                }
-                result.Success = result.FileExists &&
-                    result.HashVerified &&
-                    result.EmbeddedVersionVerified;
-                result.Message = result.Success
-                    ? "下载完成并通过文件、哈希与内嵌版本校验。"
-                    : "下载完成，但完整性或内嵌版本校验未通过。";
-                return result;
-            }
-            catch (Exception ex)
-            {
-                result.Message = ex.Message;
-                return result;
-            }
         }
 
         private string GetCockpitApiRoot()
@@ -1354,31 +1284,6 @@ namespace IiqWorksToolbox
         {
             return (paths.ResolveCockpitRestBase() ?? string.Empty)
                 .TrimEnd('/');
-        }
-
-        private static bool VersionEquals(string embedded, string requested)
-        {
-            Version embeddedVersion;
-            Version requestedVersion;
-            if (Version.TryParse(NormalizeVersion(embedded), out embeddedVersion) &&
-                Version.TryParse(NormalizeVersion(requested), out requestedVersion))
-            {
-                return embeddedVersion.Major == requestedVersion.Major &&
-                    embeddedVersion.Minor == requestedVersion.Minor &&
-                    embeddedVersion.Build == requestedVersion.Build &&
-                    (requestedVersion.Revision < 0 ||
-                     embeddedVersion.Revision == requestedVersion.Revision);
-            }
-            return string.Equals(
-                embedded,
-                requested,
-                StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static string NormalizeVersion(string value)
-        {
-            var parts = (value ?? string.Empty).Split('.');
-            return parts.Length == 3 ? value + ".0" : value;
         }
 
         private static CockpitCatalogItem ParseCatalogItem(
@@ -1636,6 +1541,22 @@ namespace IiqWorksToolbox
             object body,
             int timeoutMilliseconds)
         {
+            return SendCockpitJson(
+                url,
+                method,
+                body,
+                timeoutMilliseconds,
+                CancellationToken.None);
+        }
+
+        private object SendCockpitJson(
+            string url,
+            string method,
+            object body,
+            int timeoutMilliseconds,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = method;
             request.Accept = "application/json";
@@ -1643,27 +1564,65 @@ namespace IiqWorksToolbox
             request.Timeout = timeoutMilliseconds;
             request.ReadWriteTimeout = timeoutMilliseconds;
             request.Proxy = null;
-            if (body != null)
+            request.ServicePoint.ConnectionLimit = Math.Max(
+                request.ServicePoint.ConnectionLimit,
+                4);
+            var cancellationRegistration =
+                cancellationToken.Register(request.Abort);
+            try
             {
-                var json = new JavaScriptSerializer().Serialize(body);
-                var bytes = Encoding.UTF8.GetBytes(json);
-                request.ContentLength = bytes.Length;
-                using (var stream = request.GetRequestStream())
+                if (body != null)
                 {
-                    stream.Write(bytes, 0, bytes.Length);
+                    var json = new JavaScriptSerializer().Serialize(body);
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    request.ContentLength = bytes.Length;
+                    using (var stream = request.GetRequestStream())
+                    {
+                        stream.Write(bytes, 0, bytes.Length);
+                    }
+                }
+                else if (string.Equals(
+                    method,
+                    "POST",
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    request.ContentLength = 0;
+                }
+                using (var response = (HttpWebResponse)request.GetResponse())
+                using (var stream = response.GetResponseStream())
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    var json = reader.ReadToEnd();
+                    return string.IsNullOrWhiteSpace(json)
+                        ? null
+                        : new JavaScriptSerializer
+                        {
+                            MaxJsonLength = int.MaxValue,
+                        }.DeserializeObject(json);
                 }
             }
-            using (var response = (HttpWebResponse)request.GetResponse())
-            using (var stream = response.GetResponseStream())
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            catch (WebException ex)
             {
-                var json = reader.ReadToEnd();
-                return string.IsNullOrWhiteSpace(json)
-                    ? null
-                    : new JavaScriptSerializer
+                try
+                {
+                    if (cancellationToken.IsCancellationRequested)
                     {
-                        MaxJsonLength = int.MaxValue,
-                    }.DeserializeObject(json);
+                        throw new OperationCanceledException(
+                            cancellationToken);
+                    }
+                    throw;
+                }
+                finally
+                {
+                    if (ex.Response != null)
+                    {
+                        ex.Response.Close();
+                    }
+                }
+            }
+            finally
+            {
+                cancellationRegistration.Dispose();
             }
         }
 

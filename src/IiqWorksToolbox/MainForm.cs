@@ -56,6 +56,7 @@ namespace IiqWorksToolbox
         private readonly Button installPackageButton;
         private readonly Button removePackageButton;
         private readonly Button updateButton;
+        private readonly Button stopVisualComponentsButton;
         private readonly RepositoryPanel repositoryPanel;
         private readonly OnlineRepositoryPanel onlineRepositoryPanel;
         private readonly LicensePanel licensePanel;
@@ -76,6 +77,7 @@ namespace IiqWorksToolbox
         private bool refreshQueued;
         private bool repositoryRefreshQueued;
         private bool updateCheckRunning;
+        private bool visualComponentsStopRunning;
         private string queuedRefreshMessage;
         private string queuedSimVersion;
         private int profileLocationHoverRow = -1;
@@ -243,6 +245,36 @@ namespace IiqWorksToolbox
             };
             Controls.Add(footer);
 
+            var footerLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            footerLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            footerLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 184F));
+            footerLayout.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            footer.Controls.Add(footerLayout);
+
+            stopVisualComponentsButton = CreateButton(
+                "结束 VC 后台进程",
+                false);
+            stopVisualComponentsButton.Dock = DockStyle.Fill;
+            stopVisualComponentsButton.Margin = new Padding(8, 0, 0, 0);
+            stopVisualComponentsButton.Visible = false;
+            stopVisualComponentsButton.Enabled = false;
+            stopVisualComponentsButton.Click += async delegate
+            {
+                await StopVisualComponentsEngineAsync();
+            };
+            footerLayout.Controls.Add(stopVisualComponentsButton, 1, 0);
+
             operationStatusLabel = NewLabel(
                 "工具启动后只读取状态，不会自动修改任何配置。",
                 9F,
@@ -250,7 +282,7 @@ namespace IiqWorksToolbox
                 MutedColor);
             operationStatusLabel.Dock = DockStyle.Fill;
             operationStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            footer.Controls.Add(operationStatusLabel);
+            footerLayout.Controls.Add(operationStatusLabel, 0, 0);
 
             var content = new TableLayoutPanel
             {
@@ -1457,6 +1489,13 @@ namespace IiqWorksToolbox
                     ? WarningColor
                     : SuccessColor;
 
+            var engineStopAvailable =
+                currentStatus.VisualComponentsEngineProcessCount > 0;
+            stopVisualComponentsButton.Visible =
+                engineStopAvailable || visualComponentsStopRunning;
+            stopVisualComponentsButton.Enabled =
+                engineStopAvailable && !visualComponentsStopRunning;
+
             if (currentStatus.CredentialLicensingEnabled.HasValue)
             {
                 licenseModeLabel.Text = currentStatus.CredentialLicensingEnabled.Value
@@ -1563,10 +1602,14 @@ namespace IiqWorksToolbox
             }
             else if (blocked)
             {
-                SetOperationStatus(
-                    "检测到：" + string.Join("、", currentStatus.BlockingProcesses) +
-                    "。工具不会结束这些进程。",
-                    false);
+                var engineHint =
+                    currentStatus.VisualComponentsEngineProcessCount > 0
+                        ? "若工程已保存并关闭，可使用右侧“结束 VC 后台进程”。"
+                        : "这些进程不会被工具自动结束。";
+                SetOperationStatus(string.Format(
+                    "检测到 {0} 个 Sim/VC 相关进程，配置切换保持锁定。{1}",
+                    currentStatus.BlockingProcesses.Count,
+                    engineHint), false);
             }
             else if (!service.Paths.SimInstalled)
             {
@@ -2416,6 +2459,242 @@ namespace IiqWorksToolbox
             {
                 SetOperationStatus("模式切换失败：" + ex.Message, false);
             }
+        }
+
+        private async Task StopVisualComponentsEngineAsync()
+        {
+            if (visualComponentsStopRunning)
+            {
+                return;
+            }
+
+            string authorizationPath = null;
+            string refreshMessage = null;
+            visualComponentsStopRunning = true;
+            stopVisualComponentsButton.Visible = true;
+            stopVisualComponentsButton.Enabled = false;
+            stopVisualComponentsButton.Text = "正在检查……";
+            try
+            {
+                var targets = await Task.Run(
+                    () => service.GetVisualComponentsEngineProcesses());
+                if (IsDisposed || Disposing)
+                {
+                    return;
+                }
+                if (targets.Count == 0)
+                {
+                    SetOperationStatus(
+                        "没有发现可安全结束的 VC Engine 后台进程。",
+                        true);
+                    return;
+                }
+
+                IList<VisualComponentsEngineProcessInfo> selectedTargets =
+                    targets;
+                if (targets.Count > 1)
+                {
+                    using (var selection =
+                        new VisualComponentsProcessSelectionDialog(targets))
+                    {
+                        if (selection.ShowDialog(this) != DialogResult.OK)
+                        {
+                            SetOperationStatus(
+                                "已取消选择，没有结束 VC 后台进程。",
+                                true);
+                            return;
+                        }
+                        selectedTargets = selection.SelectedTargets;
+                    }
+                    if (selectedTargets.Count == 0)
+                    {
+                        SetOperationStatus(
+                            "没有选择要结束的 VC 后台进程。",
+                            true);
+                        return;
+                    }
+                }
+
+                var expectedSessionId = Process.GetCurrentProcess().SessionId;
+                var includesAnotherSession = selectedTargets.Any(item =>
+                    item.SessionId != expectedSessionId);
+                var targetLines = string.Join(
+                    Environment.NewLine,
+                    selectedTargets.Select(item =>
+                    {
+                        var session = item.SessionId == expectedSessionId
+                            ? "当前会话 " + item.SessionId
+                            : "其他会话 " + item.SessionId +
+                                "（可能仍在使用）";
+                        var memory = item.WorkingSetBytes > 0
+                            ? string.Format(
+                                "约 {0:0.0} MB",
+                                item.WorkingSetBytes / 1024D / 1024D)
+                            : "内存未知";
+                        return string.Format(
+                            "• VisualComponents.Engine · PID {0} · {1} · {2}",
+                            item.ProcessId,
+                            session,
+                            memory);
+                    }));
+                var confirmation = MessageBox.Show(
+                    this,
+                    "请仅在 VC 工程已经保存并正常关闭后使用。" +
+                    Environment.NewLine +
+                    "将尝试强制结束以下 VC Engine 实例；任何未保存状态都会永久丢失：" +
+                    Environment.NewLine + Environment.NewLine +
+                    targetLines + Environment.NewLine + Environment.NewLine +
+                    (includesAnotherSession
+                        ? "其中包含其他 Windows 会话中的实例，可能仍在使用；请确认对应会话已不再使用 VC。" +
+                            Environment.NewLine
+                        : string.Empty) +
+                    "结束前会再次核对 Windows 用户、精确名称、安装路径和启动时间；任一不匹配都会拒绝。" +
+                    Environment.NewLine +
+                    "确定要继续吗？",
+                    "确认结束 VC 后台进程",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (confirmation != DialogResult.Yes)
+                {
+                    SetOperationStatus(
+                        "已取消结束 VC 后台进程，没有执行任何操作。",
+                        true);
+                    return;
+                }
+
+                var targetSpecification = VisualComponentsProcessControl
+                    .SerializeTargetSpecification(selectedTargets);
+                stopVisualComponentsButton.Text = "正在结束……";
+                SetOperationProgressStatus("正在结束 VC 后台进程……");
+
+                if (selectedTargets.Count == 1)
+                {
+                    var localStop = await Task.Run(() => service
+                        .ForceStopVisualComponentsEngineProcesses(
+                            selectedTargets,
+                            expectedSessionId));
+                    if (IsDisposed || Disposing)
+                    {
+                        return;
+                    }
+                    var localResult = localStop.ToOperationResult();
+                    if (localResult.Success)
+                    {
+                        ToolboxAuditLog.Record(
+                            "process",
+                            "force-stop-vc-engine",
+                            localResult,
+                            null);
+                        refreshMessage =
+                            "已复查：所选 VC Engine 实例已结束。";
+                        SetOperationStatus(localResult.Message, true);
+                        return;
+                    }
+                }
+
+                SetOperationProgressStatus(
+                    "需要管理员权限，正在请求 Windows 确认……");
+                authorizationPath = VisualComponentsEngineStopAuthorization
+                    .Create(
+                        targetSpecification,
+                        expectedSessionId,
+                        service.Paths.SimInstallRoot);
+                var startInfo = Program
+                    .CreateElevatedVisualComponentsStopStartInfo(
+                        service.Paths,
+                        selectedTargets,
+                        expectedSessionId,
+                        authorizationPath);
+                var exitCode = await Task.Run(delegate
+                {
+                    using (var elevatedProcess = Process.Start(startInfo))
+                    {
+                        if (elevatedProcess == null)
+                        {
+                            return -1;
+                        }
+                        if (!elevatedProcess.WaitForExit(90000))
+                        {
+                            return -2;
+                        }
+                        return elevatedProcess.ExitCode;
+                    }
+                });
+                if (IsDisposed || Disposing)
+                {
+                    return;
+                }
+                if (exitCode == 0)
+                {
+                    refreshMessage =
+                        "已复查：所选 VC Engine 实例已结束。";
+                    SetOperationProgressStatus(
+                        "结束请求已完成，正在复查状态……");
+                }
+                else
+                {
+                    SetOperationStatus(
+                        "结束操作未全部成功，正在复查剩余进程。",
+                        false);
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    SetOperationStatus(
+                        ex.NativeErrorCode == 1223
+                            ? "已取消管理员确认，没有结束 VC 后台进程。"
+                            : "无法启动管理员进程，VC 后台进程保持不变。",
+                        false);
+                }
+            }
+            catch (Exception)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    SetOperationStatus(
+                        "结束 VC 后台进程时发生错误，未确认结束的实例保持不变。",
+                        false);
+                }
+            }
+            finally
+            {
+                VisualComponentsEngineStopAuthorization.TryDelete(
+                    authorizationPath);
+                visualComponentsStopRunning = false;
+                if (!IsDisposed && !Disposing)
+                {
+                    stopVisualComponentsButton.Text = "结束 VC 后台进程";
+                    stopVisualComponentsButton.Enabled = false;
+                    RefreshStatus(refreshMessage);
+                }
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (visualComponentsStopRunning &&
+                e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                MessageBox.Show(
+                    this,
+                    "VC 进程结束操作正在进行，请等待状态复查完成后再关闭工具箱。",
+                    "操作尚未完成",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            base.OnFormClosing(e);
+        }
+
+        private void SetOperationProgressStatus(string message)
+        {
+            operationStatusLabel.Text = message;
+            operationStatusLabel.ForeColor = WarningColor;
         }
 
         private void SetOperationStatus(string message, bool success)

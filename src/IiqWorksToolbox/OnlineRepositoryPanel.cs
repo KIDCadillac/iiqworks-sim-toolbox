@@ -356,6 +356,11 @@ namespace IiqWorksToolbox
             {
                 if (downloadCancellation != null)
                 {
+                    progressLabel.Text = "正在取消…";
+                    cancelButton.Enabled = false;
+                    report(
+                        "已请求取消；正在通知 Cockpit 停止当前文件和后续任务。",
+                        false);
                     downloadCancellation.Cancel();
                 }
             };
@@ -404,7 +409,9 @@ namespace IiqWorksToolbox
             {
                 return;
             }
+            snapshot = null;
             refreshButton.Enabled = false;
+            downloadButton.Enabled = false;
             connectionState.Text = "正在读取 Cockpit 登录状态和在线目录…";
             connectionState.ForeColor = MutedColor;
             try
@@ -433,8 +440,8 @@ namespace IiqWorksToolbox
             }
             finally
             {
-                refreshButton.Enabled = true;
                 UpdateLoginButton();
+                SetDownloadRunning(false);
             }
         }
 
@@ -638,6 +645,11 @@ namespace IiqWorksToolbox
                 }
             }
             return false;
+        }
+
+        internal bool IsBatchDownloadEnabledForTesting
+        {
+            get { return downloadButton.Enabled; }
         }
 
         private void RefreshTypeFilter()
@@ -865,6 +877,21 @@ namespace IiqWorksToolbox
             report("已加入批量下载队列；同一软件包可同时选择多个版本。", true);
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && downloadCancellation != null)
+            {
+                try
+                {
+                    downloadCancellation.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+            base.Dispose(disposing);
+        }
+
         private async Task DownloadQueueAsync()
         {
             if (!EnsureCockpitAvailable())
@@ -891,22 +918,51 @@ namespace IiqWorksToolbox
             try
             {
                 var count = queue.Count;
+                progressLabel.Text = "0 / " + count + " · 正在提交";
+                report(
+                    "批量下载已启动，共 " + count + " 个精确版本。",
+                    true);
                 var result = await Task.Run(() =>
                     service.DownloadCockpitPackages(
                         queue.ToArray(),
                         delegate(CockpitDownloadItemResult item, int completed, int total)
                         {
-                            BeginInvoke((Action)delegate
+                            if (IsDisposed || !IsHandleCreated)
                             {
-                                SetProgress(Math.Min(
-                                    100,
-                                    total == 0 ? 0 : completed * 100 / total));
-                                progressLabel.Text = completed + " / " + total +
-                                    " · " + item.Version;
-                                UpdateQueueResult(item);
-                            });
+                                return;
+                            }
+                            try
+                            {
+                                BeginInvoke((Action)delegate
+                                {
+                                    if (IsDisposed || !IsHandleCreated)
+                                    {
+                                        return;
+                                    }
+                                    SetProgress(Math.Min(
+                                        100,
+                                        total == 0
+                                            ? 0
+                                            : completed * 100 / total));
+                                    progressLabel.Text =
+                                        completed + " / " + total +
+                                        " · " + item.Version;
+                                    UpdateQueueResult(item);
+                                });
+                            }
+                            catch (InvalidOperationException)
+                            {
+                            }
                         },
                         downloadCancellation.Token));
+                if (result.Cancelled)
+                {
+                    progressLabel.Text = "已取消";
+                    report(
+                        "批量下载已取消；已完成的文件仍保留在 Cockpit Downloads。",
+                        false);
+                    return;
+                }
                 report(
                     result.Success
                         ? "批量下载完成：" + result.Completed + " 个版本全部校验通过。"
@@ -919,6 +975,11 @@ namespace IiqWorksToolbox
             {
                 progressLabel.Text = "已取消";
                 report("批量下载已取消；已完成的文件仍保留在 Cockpit Downloads。", false);
+            }
+            catch (Exception ex)
+            {
+                progressLabel.Text = "下载失败";
+                report("批量下载启动失败：" + ex.Message, false);
             }
             finally
             {
@@ -943,9 +1004,11 @@ namespace IiqWorksToolbox
                         result.Version,
                         StringComparison.OrdinalIgnoreCase))
                 {
-                    row.Cells[3].Value = result.Success
-                        ? "已下载 · 哈希/版本通过"
-                        : "失败 · " + result.Message;
+                    row.Cells[3].Value = result.Cancelled
+                        ? "已取消"
+                        : result.Success
+                            ? "已下载 · 哈希/版本通过"
+                            : "失败 · " + result.Message;
                     row.DefaultCellStyle.ForeColor = result.Success
                         ? SuccessColor
                         : WarningColor;

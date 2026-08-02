@@ -5,12 +5,16 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
-from urllib.parse import parse_qs, urlparse
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, unquote, urlparse
+from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -30,18 +34,65 @@ class _CockpitRepositoryHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
+    def _progress_handles(
+        self,
+        download_id: str,
+    ) -> tuple[threading.Event, threading.Event]:
+        with self.server.progress_lock:
+            connected = self.server.progress_connected.setdefault(
+                download_id,
+                threading.Event(),
+            )
+            completed = self.server.progress_completed.setdefault(
+                download_id,
+                threading.Event(),
+            )
+        return connected, completed
+
     def _send_json(self, payload: object, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header(
+                "Content-Type",
+                "application/json; charset=utf-8",
+            )
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/Login/loggedin":
             self._send_json({"isLoggedIn": self.server.logged_in})
+            return
+        progress_prefix = "/api/SoftwareRepoItem/DownloadProgress/"
+        if parsed.path.startswith(progress_prefix):
+            download_id = unquote(parsed.path[len(progress_prefix) :])
+            connected, completed = self._progress_handles(download_id)
+            self.server.progress_requests.append(download_id)
+            connected.set()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            while not completed.wait(0.05):
+                if self.server.progress_shutdown.is_set():
+                    return
+            if (
+                download_id in self.server.cancelled_ids
+                or self.server.progress_shutdown.is_set()
+            ):
+                return
+            try:
+                self.wfile.write(b"data: 0.5\n\n")
+                self.wfile.flush()
+                self.wfile.write(b"data: 1.0\n\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             return
         if parsed.path == "/api/SoftwareRepoItem/GetIndex":
             self.server.index_requests += 1
@@ -66,17 +117,35 @@ class _CockpitRepositoryHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
         if parsed.path == "/api/SoftwareRepoItem/DownloadPackage":
+            items = (
+                body.get("itemsToDownload", [])
+                if isinstance(body, dict)
+                else []
+            )
+            if not items:
+                self._send_json(
+                    {"error": "itemsToDownload is required"},
+                    status=400,
+                )
+                return
+            query = parse_qs(parsed.query)
+            download_id = query.get("downloadId", [""])[0]
+            connected, completed = self._progress_handles(download_id)
+            self.server.download_ids.append(download_id)
+            self.server.progress_connected_before_post_response.append(
+                connected.wait(1.0)
+            )
             self.server.download_requests.append(body)
-            item = body["itemsToDownload"][0]
+            item = items[0]
             version = item["version"]
             target = Path(self.server.download_files[version])
+            content = self.server.download_contents[version]
+            self.server.target_existed_at_response.append(target.exists())
             self._send_json(
                 [
                     {
                         "targetFilePath": str(target),
-                        "sha256": hashlib.sha256(
-                            target.read_bytes()
-                        ).hexdigest(),
+                        "sha256": hashlib.sha256(content).hexdigest(),
                         "id": item["id"],
                         "name": item["name"],
                         "version": version,
@@ -84,8 +153,30 @@ class _CockpitRepositoryHandler(BaseHTTPRequestHandler):
                     }
                 ]
             )
+            if self.server.complete_progress:
+                if self.server.defer_downloads:
+                    def finish_download() -> None:
+                        time.sleep(self.server.download_delay_seconds)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(content)
+                        completed.set()
+
+                    worker = threading.Thread(
+                        target=finish_download,
+                        daemon=True,
+                    )
+                    self.server.download_workers.append(worker)
+                    worker.start()
+                else:
+                    completed.set()
             return
         if parsed.path == "/api/SoftwareRepoItem/Cancel":
+            query = parse_qs(parsed.query)
+            download_id = query.get("id", [""])[0]
+            _, completed = self._progress_handles(download_id)
+            self.server.cancel_requests.append(download_id)
+            self.server.cancelled_ids.add(download_id)
+            completed.set()
             self._send_json(True)
             return
         self._send_json({"error": parsed.path}, status=404)
@@ -100,6 +191,9 @@ class _CockpitRepositoryServer:
         details: dict[str, dict[str, object]],
         download_files: dict[str, Path],
         index_status: int = 200,
+        defer_downloads: bool = False,
+        download_delay_seconds: float = 0.0,
+        complete_progress: bool = True,
     ) -> None:
         self.httpd = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -110,10 +204,30 @@ class _CockpitRepositoryServer:
         self.httpd.index_status = index_status
         self.httpd.details = details
         self.httpd.download_files = download_files
+        self.httpd.download_contents = {
+            version: Path(path).read_bytes()
+            for version, path in download_files.items()
+        }
+        self.httpd.defer_downloads = defer_downloads
+        self.httpd.download_delay_seconds = download_delay_seconds
+        self.httpd.complete_progress = complete_progress
         self.httpd.downloaded_items = []
         self.httpd.index_requests = 0
         self.httpd.detail_requests = []
         self.httpd.download_requests = []
+        self.httpd.download_ids = []
+        self.httpd.progress_requests = []
+        self.httpd.progress_connected_before_post_response = []
+        self.httpd.target_existed_at_response = []
+        self.httpd.cancel_requests = []
+        self.httpd.cancelled_ids = set()
+        self.httpd.progress_lock = threading.Lock()
+        self.httpd.progress_connected = {}
+        self.httpd.progress_completed = {}
+        self.httpd.progress_shutdown = threading.Event()
+        self.httpd.download_workers = []
+        self.httpd.daemon_threads = True
+        self.httpd.block_on_close = False
         self.thread = threading.Thread(
             target=self.httpd.serve_forever,
             daemon=True,
@@ -125,13 +239,25 @@ class _CockpitRepositoryServer:
         return f"http://{host}:{port}/api/SoftwareRepoItem"
 
     def __enter__(self) -> "_CockpitRepositoryServer":
+        if self.httpd.defer_downloads:
+            for path in self.httpd.download_files.values():
+                Path(path).unlink(missing_ok=True)
         self.thread.start()
         return self
 
     def __exit__(self, *args: object) -> None:
+        self.httpd.progress_shutdown.set()
+        with self.httpd.progress_lock:
+            progress_events = list(
+                self.httpd.progress_completed.values()
+            )
+        for event in progress_events:
+            event.set()
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=5)
+        for worker in self.httpd.download_workers:
+            worker.join(timeout=5)
 
 
 class _UpdateHandler(BaseHTTPRequestHandler):
@@ -391,14 +517,25 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self,
         *arguments: str,
         environment: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        isolated_environment = (
+            os.environ.copy()
+            if environment is None
+            else environment.copy()
+        )
+        isolated_environment.setdefault(
+            "IIQWORKS_TOOLBOX_LOG_ROOT",
+            str(self.temp_dir / "audit-logs"),
+        )
         return subprocess.run(
             [str(self.exe), *arguments, "--sim-root", str(self.sim_root)],
             text=True,
             encoding="utf-8",
             capture_output=True,
             check=False,
-            env=environment,
+            env=isolated_environment,
+            timeout=timeout,
         )
 
     def _run_license_automation(
@@ -493,6 +630,35 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertTrue(payload["updateAvailable"])
         self.assertEqual(payload["latestVersion"], "99.0.0.0")
 
+    def test_isolated_uninstall_ignores_other_toolbox_installations(
+        self,
+    ) -> None:
+        script = (
+            REPO_ROOT
+            / "packaging"
+            / "IiqWorksToolbox.Portable"
+            / "Uninstall.ps1"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("$installRootPrefix", script)
+        self.assertIn("$resolvedProcessPath.StartsWith(", script)
+        self.assertIn(
+            "return [string]::IsNullOrWhiteSpace($InstallRootOverride)",
+            script,
+        )
+
+    def test_release_candidate_does_not_replace_stable_manifest(
+        self,
+    ) -> None:
+        script = (REPO_ROOT / "scripts" / "release.ps1").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("dist\\candidate-latest.json", script)
+        self.assertIn("Release must be generated from a clean Git", script)
+        self.assertNotIn("[switch] $SkipTests", script)
+        self.assertNotIn("update\\latest.json", script)
+
     def test_update_download_validates_and_extracts_portable_package(
         self,
     ) -> None:
@@ -560,9 +726,9 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         ]
         details: dict[str, dict[str, object]] = {}
         download_files: dict[str, Path] = {}
-        for version, krc_range in (
-            ("2.1.0", "[9.3.0;9.4.0)"),
-            ("2.0.0", "[9.2.0;9.3.0)"),
+        for version, krc_range, embedded_revision in (
+            ("2.1.0", "[9.3.0;9.4.0)", 26),
+            ("2.0.0", "[9.2.0;9.3.0)", 19),
         ):
             target = (
                 self.temp_dir
@@ -575,7 +741,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             _write_kop(
                 target,
                 "iiQKA.AI Vision",
-                (*version_tuple, 0),
+                (*version_tuple, embedded_revision),
                 "iiQKA.AI Vision",
                 dependencies=[
                     ("Application", "KRC", krc_range, True),
@@ -733,6 +899,17 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         empty_cache = self.temp_dir / "SoftwareRepositoryIndex_none.json"
         empty_cache.write_text("[]", encoding="utf-8")
         environment = os.environ.copy()
+        cockpit_service = (
+            self.temp_dir
+            / "iiQWorks.Cockpit 1.4"
+            / "Service"
+            / "Kuka.Cockpit.Service.exe"
+        )
+        cockpit_service.parent.mkdir(parents=True)
+        cockpit_service.write_bytes(b"test-service")
+        environment["IIQWORKS_TOOLBOX_COCKPIT_SERVICE"] = str(
+            cockpit_service
+        )
         environment["IIQWORKS_TOOLBOX_COCKPIT_INDEX_CACHE"] = str(
             empty_cache
         )
@@ -911,6 +1088,39 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertTrue(screenshot.is_file())
         self.assertGreater(screenshot.stat().st_size, 1000)
 
+    def test_online_refresh_restores_batch_download_button_state(self) -> None:
+        catalog, details, download_files = self._cockpit_fixture()
+        environment = os.environ.copy()
+        cockpit_service = (
+            self.temp_dir
+            / "iiQWorks.Cockpit 1.4"
+            / "Service"
+            / "Kuka.Cockpit.Service.exe"
+        )
+        cockpit_service.parent.mkdir(parents=True)
+        cockpit_service.write_bytes(b"test-service")
+        environment["IIQWORKS_TOOLBOX_COCKPIT_SERVICE"] = str(
+            cockpit_service
+        )
+        environment["IIQWORKS_TOOLBOX_DISABLE_COCKPIT_AUTOSTART"] = "1"
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=catalog,
+            details=details,
+            download_files=download_files,
+        ) as server:
+            result = self._run(
+                "--self-test-online-refresh",
+                "--cockpit-base",
+                server.cockpit_base,
+                environment=environment,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["refreshCompleted"])
+        self.assertTrue(payload["downloadButtonEnabled"])
+        self.assertIsNone(payload["errorType"])
+
     def test_cockpit_catalog_uses_official_index_cache_when_live_api_fails(
         self,
     ) -> None:
@@ -1049,6 +1259,768 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
                 }
                 for request in server.httpd.download_requests
             ))
+            self.assertFalse(payload["cancelled"])
+            self.assertTrue(all(
+                item["progressCompleted"]
+                and not item["progressFallbackUsed"]
+                for item in payload["items"]
+            ))
+            self.assertEqual(
+                server.httpd.progress_requests,
+                server.httpd.download_ids,
+            )
+            self.assertTrue(all(
+                server.httpd.progress_connected_before_post_response
+            ))
+            self.assertEqual(server.httpd.cancel_requests, [])
+
+    def test_cockpit_fake_download_rejects_missing_items_cleanly(
+        self,
+    ) -> None:
+        catalog, details, download_files = self._cockpit_fixture()
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=catalog,
+            details=details,
+            download_files=download_files,
+        ) as server:
+            request = Request(
+                server.cockpit_base
+                + "/DownloadPackage?downloadId=missing-items",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(request, timeout=2)
+            response = raised.exception
+            try:
+                payload = json.loads(
+                    response.read().decode("utf-8")
+                )
+            finally:
+                response.close()
+
+            self.assertEqual(response.code, 400)
+            self.assertEqual(
+                payload,
+                {"error": "itemsToDownload is required"},
+            )
+            self.assertEqual(server.httpd.download_ids, [])
+            self.assertEqual(server.httpd.progress_requests, [])
+
+    def test_cockpit_progress_request_starts_before_ready_signal_in_source(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "CockpitDownloadWorkflow.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "private void ObserveCockpitDownloadProgress",
+            source,
+        )
+        self.assertIn(
+            "private static void WaitForCockpitDownloadCompletion",
+            source,
+        )
+        method = source.split(
+            "private void ObserveCockpitDownloadProgress",
+            1,
+        )[1].split(
+            "private static void WaitForCockpitDownloadCompletion",
+            1,
+        )[0]
+        begin_response = method.find("BeginGetResponse")
+        ready_signal = method.find("started.Set();")
+
+        self.assertGreaterEqual(begin_response, 0)
+        self.assertGreaterEqual(ready_signal, 0)
+        self.assertLess(begin_response, ready_signal)
+
+    def test_online_download_callback_and_dispose_guard_control_lifetime(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "OnlineRepositoryPanel.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "protected override void Dispose(bool disposing)",
+            source,
+        )
+        self.assertIn("private async Task DownloadQueueAsync()", source)
+        dispose = source.split(
+            "protected override void Dispose(bool disposing)",
+            1,
+        )[1].split("private async Task DownloadQueueAsync", 1)[0]
+        download = source.split(
+            "private async Task DownloadQueueAsync()",
+            1,
+        )[1].split("private void UpdateQueueResult", 1)[0]
+        invoked_callback = download.split(
+            "BeginInvoke((Action)delegate",
+            1,
+        )[1].split("catch (InvalidOperationException)", 1)[0]
+
+        self.assertIn("downloadCancellation.Cancel();", dispose)
+        self.assertIn("base.Dispose(disposing);", dispose)
+        self.assertIn(
+            "IsDisposed || !IsHandleCreated",
+            invoked_callback,
+        )
+
+    def test_vc_engine_policy_rejects_stale_or_lookalike_targets(
+        self,
+    ) -> None:
+        result = self._run(
+            "--self-test-vc-engine-policy",
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        expected_fields = {
+            "exactAccepted",
+            "similarNameRejected",
+            "wrongSessionRejected",
+            "startTimeMismatchRejected",
+            "outsideInstallRejected",
+            "prefixTrapRejected",
+        }
+        self.assertEqual(set(payload), expected_fields)
+        self.assertTrue(all(payload[field] for field in expected_fields))
+
+    def test_vc_engine_process_control_has_fail_closed_kill_boundary(
+        self,
+    ) -> None:
+        source_path = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "VisualComponentsProcessControl.cs"
+        )
+        self.assertTrue(source_path.is_file())
+        source = source_path.read_text(encoding="utf-8")
+
+        self.assertRegex(
+            source,
+            r'const\s+string\s+\w+\s*=\s*'
+            r'"VisualComponents\.Engine"\s*;',
+        )
+        self.assertIn("IsSandbox", source)
+        self.assertIn("SessionId", source)
+        self.assertIn("SimInstallRoot", source)
+        self.assertIn("MainModule.FileName", source)
+        self.assertIn("StartTime", source)
+        self.assertRegex(source, r"\.WaitForExit\s*\(\s*5000\s*\)")
+        self.assertNotIn("taskkill", source.lower())
+        self.assertNotRegex(source, r"\.Kill\s*\(\s*true\s*\)")
+
+        kill_match = re.search(r"\.Kill\s*\(\s*\)\s*;", source)
+        self.assertIsNotNone(kill_match)
+        kill_method_start = source.rfind(
+            "\n        private ",
+            0,
+            kill_match.start(),
+        )
+        self.assertGreaterEqual(kill_method_start, 0)
+        kill_method_end = source.find(
+            "\n        private ",
+            kill_match.end(),
+        )
+        if kill_method_end < 0:
+            kill_method_end = len(source)
+        kill_method = source[kill_method_start:kill_method_end]
+        resolve_position = kill_method.find("Process.GetProcessById")
+        kill_position = kill_method.find(".Kill()")
+        self.assertGreaterEqual(resolve_position, 0)
+        self.assertGreater(kill_position, resolve_position)
+        self.assertRegex(
+            kill_method[:kill_position],
+            r"(?:Validate|TryResolve|Resolve).*Target",
+        )
+
+        sandbox_position = source.find("IsSandbox")
+        discovery_position = source.find("Process.GetProcessesByName")
+        self.assertGreaterEqual(discovery_position, 0)
+        self.assertLess(sandbox_position, discovery_position)
+
+    def test_vc_engine_stop_ui_requires_warning_and_always_refreshes(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "MainForm.cs"
+        ).read_text(encoding="utf-8")
+
+        button_position = source.find('"结束 VC 后台进程"')
+        self.assertGreaterEqual(button_position, 0)
+        button_wiring = source[button_position : button_position + 1800]
+        self.assertIn(".Click += async delegate", button_wiring)
+        self.assertIn("await ", button_wiring)
+        self.assertNotIn(".Kill(", source)
+
+        warning_position = source.find("未保存")
+        self.assertGreaterEqual(warning_position, 0)
+        method_start = source.rfind(
+            "\n        private async Task ",
+            0,
+            warning_position,
+        )
+        self.assertGreaterEqual(method_start, 0)
+        method_end = source.find(
+            "\n        private ",
+            warning_position,
+        )
+        if method_end < 0:
+            method_end = len(source)
+        stop_method = source[method_start:method_end]
+        self.assertIn("MessageBoxButtons.YesNo", stop_method)
+        self.assertIn("MessageBoxDefaultButton.Button2", stop_method)
+        self.assertIn("await Task.Run", stop_method)
+        finally_position = stop_method.find("finally")
+        self.assertGreaterEqual(finally_position, 0)
+        self.assertGreater(
+            stop_method.find("RefreshStatus", finally_position),
+            finally_position,
+        )
+
+    def test_vc_engine_helper_accepts_only_bound_target_arguments(
+        self,
+    ) -> None:
+        program = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "Program.cs"
+        ).read_text(encoding="utf-8")
+
+        policy_marker = (
+            'if (options.ContainsKey("self-test-vc-engine-policy"))'
+        )
+        policy_start = program.find(policy_marker)
+        self.assertGreaterEqual(policy_start, 0)
+        policy_end = program.find(
+            "\n            if (",
+            policy_start + len(policy_marker),
+        )
+        self.assertGreater(policy_end, policy_start)
+        policy_block = program[policy_start:policy_end]
+        self.assertNotIn(".Kill(", policy_block)
+        self.assertNotIn("ForceStop", policy_block)
+
+        helper_marker = (
+            'if (options.ContainsKey("vc-engine-stop-helper"))'
+        )
+        helper_start = program.find(helper_marker)
+        self.assertGreaterEqual(helper_start, 0)
+        helper_end = program.find(
+            "\n            if (",
+            helper_start + len(helper_marker),
+        )
+        self.assertGreater(helper_end, helper_start)
+        helper_block = program[helper_start:helper_end]
+        helper_options = set(
+            re.findall(
+                r'GetOption\(\s*options,\s*"([^"]+)"\s*\)',
+                helper_block,
+            )
+        )
+        self.assertEqual(
+            helper_options,
+            {
+                "vc-engine-targets",
+                "vc-engine-session",
+                "vc-engine-auth",
+            },
+        )
+        self.assertIn("ValidateAndConsume", helper_block)
+        self.assertNotIn("process-name", helper_block.lower())
+        self.assertNotIn("processname", helper_block.lower())
+        self.assertNotIn("visualcomponents.engine", helper_block.lower())
+
+    def test_vc_engine_target_parser_and_helper_have_bounded_work(
+        self,
+    ) -> None:
+        control = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "VisualComponentsProcessControl.cs"
+        ).read_text(encoding="utf-8")
+        main_form = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "MainForm.cs"
+        ).read_text(encoding="utf-8")
+        program = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "Program.cs"
+        ).read_text(encoding="utf-8")
+
+        parser = control.split(
+            "internal static bool TryParseTargetSpecification",
+            1,
+        )[1].split(
+            "internal static class VisualComponentsEngineStopAuthorization",
+            1,
+        )[0]
+        self.assertIn("startTimeUtcTicks <= 0", parser)
+        self.assertIn("parts.Length > MaximumTargetCount", parser)
+        self.assertIn(
+            "internal const int MaximumTargetCount = 8;",
+            control,
+        )
+        self.assertIn("TimeSpan.FromSeconds(70)", control)
+        self.assertIn("WaitForExit(90000)", main_form)
+
+        helper_start = program.find(
+            'if (options.ContainsKey("vc-engine-stop-helper"))'
+        )
+        helper_end = program.find("\n            if (", helper_start + 1)
+        helper = program[helper_start:helper_end]
+        self.assertIn("TryParseTargetSpecification", helper)
+        self.assertIn("ForceStopVisualComponentsEngineProcesses", helper)
+
+    def test_vc_engine_multi_process_selection_is_fail_closed_by_default(
+        self,
+    ) -> None:
+        dialog_path = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "VisualComponentsProcessSelectionDialog.cs"
+        )
+        self.assertTrue(dialog_path.is_file())
+        dialog = dialog_path.read_text(encoding="utf-8")
+        main_form = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "MainForm.cs"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("if (targets.Count > 1)", main_form)
+        multi_target = main_form.split(
+            "if (targets.Count > 1)",
+            1,
+        )[1].split(
+            "var expectedSessionId",
+            1,
+        )[0]
+        self.assertIn(
+            "new VisualComponentsProcessSelectionDialog(targets)",
+            multi_target,
+        )
+        self.assertIn("selection.SelectedTargets", multi_target)
+        self.assertRegex(
+            dialog,
+            r"processList\.Items\.Add\([\s\S]*?\},\s*false\s*\);",
+        )
+        self.assertIn("continueButton.Enabled = false;", dialog)
+        self.assertIn(
+            "continueButton.Enabled = checkedCount > 0;",
+            dialog,
+        )
+        self.assertIn("args.NewValue", dialog)
+        self.assertNotIn("SetItemChecked", dialog)
+
+    def test_vc_engine_wmi_is_start_time_only_bounded_fallback(
+        self,
+    ) -> None:
+        control = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "VisualComponentsProcessControl.cs"
+        ).read_text(encoding="utf-8")
+        fallback = control.split(
+            "private static long ReadProcessStartTimeUtcTicks",
+            1,
+        )[1].split(
+            "private static long ReadDirectProcessStartTimeUtcTicks",
+            1,
+        )[0]
+        direct_position = fallback.find(
+            "ReadDirectProcessStartTimeUtcTicks"
+        )
+        direct_success_position = fallback.find("if (direct > 0)")
+        wmi_position = fallback.find("ReadWmiProcessStartTimeUtcTicks")
+        self.assertGreaterEqual(direct_position, 0)
+        self.assertGreater(direct_success_position, direct_position)
+        self.assertGreater(wmi_position, direct_success_position)
+
+        wmi = control.split(
+            "private static long ReadWmiProcessStartTimeUtcTicks",
+            1,
+        )[1].split(
+            "private static bool IsOwnedByCurrentWindowsUser",
+            1,
+        )[0]
+        self.assertIn(
+            "SELECT CreationDate FROM Win32_Process WHERE ProcessId = ",
+            wmi,
+        )
+        self.assertIn(
+            "searcher.Options.Timeout = TimeSpan.FromSeconds(2);",
+            wmi,
+        )
+        self.assertNotIn("ExecutablePath", wmi)
+        self.assertNotIn("InvokeMethod", wmi)
+        self.assertNotIn("Terminate", wmi)
+
+    def test_vc_engine_authorization_binds_install_root_and_is_consumed(
+        self,
+    ) -> None:
+        control = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "VisualComponentsProcessControl.cs"
+        ).read_text(encoding="utf-8")
+        program = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "Program.cs"
+        ).read_text(encoding="utf-8")
+        authorization = control.split(
+            "internal static class VisualComponentsEngineStopAuthorization",
+            1,
+        )[1].split(
+            "internal sealed partial class ToolboxService",
+            1,
+        )[0]
+
+        self.assertGreaterEqual(authorization.count("simInstallRoot"), 2)
+        self.assertIn(
+            "var normalizedInstallRoot = "
+            "NormalizeInstallRoot(simInstallRoot);",
+            authorization,
+        )
+        self.assertIn("normalizedInstallRoot,", authorization)
+        self.assertIn("parts[4]", authorization)
+        move_position = authorization.find(
+            "File.Move(fullPath, consumedPath);"
+        )
+        read_position = authorization.find(
+            "File.ReadAllText(\n                    consumedPath"
+        )
+        self.assertGreaterEqual(move_position, 0)
+        self.assertGreater(read_position, move_position)
+
+        helper_start = program.find(
+            'if (options.ContainsKey("vc-engine-stop-helper"))'
+        )
+        helper_end = program.find("\n            if (", helper_start + 1)
+        helper = program[helper_start:helper_end]
+        self.assertIn("paths.SimInstallRoot", helper)
+        self.assertIn("ValidateAndConsume", helper)
+
+    def test_vc_engine_ui_sets_busy_state_before_first_await(
+        self,
+    ) -> None:
+        main_form = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "MainForm.cs"
+        ).read_text(encoding="utf-8")
+        stop_method = main_form.split(
+            "private async Task StopVisualComponentsEngineAsync()",
+            1,
+        )[1].split(
+            "private void SetOperationStatus",
+            1,
+        )[0]
+        first_await = stop_method.find("await ")
+        self.assertGreaterEqual(first_await, 0)
+        before_await = stop_method[:first_await]
+        self.assertIn("if (visualComponentsStopRunning)", before_await)
+        self.assertIn("visualComponentsStopRunning = true;", before_await)
+        self.assertIn(
+            "stopVisualComponentsButton.Enabled = false;",
+            before_await,
+        )
+        self.assertIn(
+            'stopVisualComponentsButton.Text = "正在检查……";',
+            before_await,
+        )
+
+    def test_cockpit_version_match_matrix(self) -> None:
+        cases = [
+            ("1.2.3", "1.2.3", True),
+            ("1.2.3.0", "1.2.3", True),
+            ("1.2.3.9", "1.2.3", True),
+            ("1.2.3", "1.2.3.0", False),
+            ("1.2.3.0", "1.2.3.0", True),
+            ("1.2.3.9", "1.2.3.9", True),
+            ("1.2.3.9", "1.2.3.0", False),
+            ("1.2.3", "1.2.3.9", False),
+            ("1.2.3.0", "1.2.3.9", False),
+            ("2.2.3.9", "1.2.3", False),
+            ("1.3.3.9", "1.2.3", False),
+            ("1.2.4.9", "1.2.3", False),
+            (" 1.2.3.9 ", " 1.2.3 ", True),
+            ("1.2", "1.2", False),
+            ("1.2.3.4.5", "1.2.3", False),
+            ("garbage", "garbage", False),
+            ("1.2.3", "garbage", False),
+            ("1.2.3", "", False),
+            ("1.2.3", "1.2. 3", False),
+            ("1.2.3", "1.2.-3", False),
+            ("1.2.3", "1.2.3-preview", False),
+            ("1.2.3", "999999999999.2.3", False),
+            ("", "1.2.3", False),
+        ]
+        for embedded, requested, expected in cases:
+            with self.subTest(
+                embedded=embedded,
+                requested=requested,
+            ):
+                result = self._run(
+                    "--self-test-cockpit-version-match",
+                    "--embedded-version",
+                    embedded,
+                    "--requested-version",
+                    requested,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    json.loads(result.stdout)["matches"],
+                    expected,
+                )
+        for arguments in (
+            ("--requested-version", "1.2.3"),
+            ("--embedded-version", "1.2.3"),
+        ):
+            result = self._run(
+                "--self-test-cockpit-version-match",
+                *arguments,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(json.loads(result.stdout)["matches"])
+
+    def test_cockpit_download_waits_for_progress_before_delayed_file(
+        self,
+    ) -> None:
+        catalog, details, download_files = self._cockpit_fixture()
+        request_path = self.temp_dir / "delayed-download.json"
+        request_path.write_text(
+            json.dumps(
+                {
+                    "items": [
+                        {
+                            "identifier": "iiqka.ai.vision",
+                            "displayName": "iiQKA.AI Vision",
+                            "version": "2.1.0",
+                            "type": "kop",
+                            "fileName": "iiQKA.AI.Vision_2.1.0.kop",
+                            "tags": ["vision"],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=catalog,
+            details=details,
+            download_files=download_files,
+            defer_downloads=True,
+            download_delay_seconds=0.25,
+        ) as server:
+            result = self._run(
+                "--cockpit-download-batch",
+                str(request_path),
+                "--cockpit-base",
+                server.cockpit_base,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["success"])
+            self.assertEqual(
+                server.httpd.target_existed_at_response,
+                [False],
+            )
+            self.assertEqual(
+                server.httpd.progress_requests,
+                server.httpd.download_ids,
+            )
+            self.assertEqual(
+                server.httpd.progress_connected_before_post_response,
+                [True],
+            )
+            self.assertTrue(payload["items"][0]["progressCompleted"])
+            self.assertFalse(
+                payload["items"][0]["progressFallbackUsed"]
+            )
+            self.assertTrue(payload["items"][0]["fileExists"])
+            self.assertTrue(payload["items"][0]["hashVerified"])
+            self.assertTrue(
+                payload["items"][0]["embeddedVersionVerified"]
+            )
+
+    def test_cockpit_download_cancel_calls_official_cancel(self) -> None:
+        catalog, details, download_files = self._cockpit_fixture()
+        request_path = self.temp_dir / "cancel-download.json"
+        request_path.write_text(
+            json.dumps(
+                {
+                    "items": [
+                        {
+                            "identifier": "iiqka.ai.vision",
+                            "displayName": "iiQKA.AI Vision",
+                            "version": "2.1.0",
+                            "type": "kop",
+                            "fileName": "iiQKA.AI.Vision_2.1.0.kop",
+                            "tags": ["vision"],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        environment = os.environ.copy()
+        environment["IIQWORKS_TOOLBOX_COCKPIT_DOWNLOAD_WAIT_MS"] = "5000"
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=catalog,
+            details=details,
+            download_files=download_files,
+            defer_downloads=True,
+            complete_progress=False,
+        ) as server:
+            result = self._run(
+                "--cockpit-download-batch",
+                str(request_path),
+                "--cockpit-cancel-after-ms",
+                "250",
+                "--cockpit-base",
+                server.cockpit_base,
+                environment=environment,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 8, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["success"])
+            self.assertTrue(payload["cancelled"])
+            self.assertEqual(payload["completed"], 0)
+            self.assertEqual(payload["failed"], 0)
+            self.assertTrue(payload["items"][0]["cancelled"])
+            self.assertEqual(
+                payload["items"][0]["failureStage"],
+                "cancelled",
+            )
+            self.assertEqual(len(server.httpd.progress_requests), 1)
+            self.assertEqual(len(server.httpd.download_ids), 1)
+            self.assertEqual(len(server.httpd.cancel_requests), 1)
+            self.assertEqual(
+                server.httpd.progress_requests,
+                server.httpd.download_ids,
+            )
+            self.assertEqual(
+                server.httpd.cancel_requests,
+                server.httpd.download_ids,
+            )
+
+    def test_cockpit_download_progress_timeout_is_bounded_and_audited(
+        self,
+    ) -> None:
+        catalog, details, download_files = self._cockpit_fixture()
+        request_path = self.temp_dir / "timeout-download.json"
+        request_path.write_text(
+            json.dumps(
+                {
+                    "items": [
+                        {
+                            "identifier": "iiqka.ai.vision",
+                            "displayName": "iiQKA.AI Vision",
+                            "version": "2.1.0",
+                            "type": "kop",
+                            "fileName": "iiQKA.AI.Vision_2.1.0.kop",
+                            "tags": ["vision"],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        audit_root = self.temp_dir / "timeout-audit"
+        environment = os.environ.copy()
+        environment["IIQWORKS_TOOLBOX_COCKPIT_DOWNLOAD_WAIT_MS"] = "300"
+        environment["IIQWORKS_TOOLBOX_LOG_ROOT"] = str(audit_root)
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=catalog,
+            details=details,
+            download_files=download_files,
+            defer_downloads=True,
+            complete_progress=False,
+        ) as server:
+            started = time.monotonic()
+            result = self._run(
+                "--cockpit-download-batch",
+                str(request_path),
+                "--cockpit-base",
+                server.cockpit_base,
+                environment=environment,
+                timeout=10,
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertLess(elapsed, 5)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["success"])
+            self.assertFalse(payload["cancelled"])
+            self.assertEqual(payload["failed"], 1)
+            self.assertEqual(
+                payload["items"][0]["failureStage"],
+                "progress-timeout",
+            )
+            self.assertTrue(
+                payload["items"][0]["progressFallbackUsed"]
+            )
+            self.assertEqual(
+                server.httpd.cancel_requests,
+                server.httpd.download_ids,
+            )
+
+        audit_records = []
+        for log_path in audit_root.glob("toolbox-audit-*.jsonl"):
+            audit_records.extend(
+                json.loads(line)
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+        download_records = [
+            record
+            for record in audit_records
+            if record["category"] == "cockpit"
+            and record["operation"] == "download-package"
+        ]
+        self.assertEqual(len(download_records), 1)
+        self.assertFalse(download_records[0]["success"])
+        audit_message = download_records[0]["message"]
+        expected_item_key = hashlib.sha256(
+            b"iiqka.ai.vision\n2.1.0"
+        ).hexdigest()[:12]
+        self.assertIn(f"itemKey={expected_item_key}", audit_message)
+        self.assertIn("stage=progress-timeout", audit_message)
+        self.assertNotIn("iiqka.ai.vision", audit_message.lower())
+        self.assertNotIn(str(self.temp_dir), audit_message)
+        self.assertNotIn(server.httpd.download_ids[0], audit_message)
 
     def test_license_guard_accepts_only_exact_lowercase_password(self) -> None:
         result = self._run("--self-test-license-guard")
