@@ -88,8 +88,25 @@ Last updated: 2026-08-02
 - No real Visual Components process was ended and the user's current toolbox
   installation was not overwritten.
 
-The exact freeze commit, milestone tag and final candidate artifact hashes are
-recorded after the clean-commit release pass.
+## Frozen Source and Candidate Artifacts
+
+- Frozen source commit:
+  `df05fd0501d013d084f27750bd7366df47d7b522`
+- Local annotated milestone tag: `v1-milestone-1.12.1.0`
+- Release executable:
+  - size: `513024` bytes
+  - SHA-256: `701043798A09690631463B416FB09B443541E72744343C3B91C9B9AEE4E1E77B`
+- Portable ZIP:
+  - size: `228662` bytes
+  - SHA-256: `DDA87FB4CB71148591DA9521FC098DBDDCDB20CA921CEC5B7C79A075498FFAE6`
+- Portable folder manifest SHA-256:
+  `E0BB47F4FC85B1E327A97FFB44B02A2D99400F187F98F47CEBD18371D4895E71`
+- Candidate update manifest SHA-256:
+  `DCBF88220B6523BE8339E9585BA81E194DEE038F53AA4C58E1DC95F2E76D5D36`
+- The release script generated all of these from the clean frozen commit and
+  completed build, `81/81` tests and isolated package smoke in one pass.
+- The tag and branch remain local in this freeze slice; no push, pull request
+  update, stable tag or GitHub Release publication was performed.
 
 ## Known Limitations and Manual Gates
 

@@ -30,8 +30,19 @@ Do not reload old chats, screenshots, broad logs or generated directories.
 - No real VC process, Cockpit session, controller, license state or current
   toolbox installation was modified during the freeze verification.
 
-The exact source-freeze commit, milestone tag and candidate hashes are added in
-the post-freeze record after the release script runs from a clean commit.
+## Frozen Identity
+
+- Source commit: `df05fd0501d013d084f27750bd7366df47d7b522`
+- Local milestone tag: `v1-milestone-1.12.1.0`
+- EXE SHA-256:
+  `701043798A09690631463B416FB09B443541E72744343C3B91C9B9AEE4E1E77B`
+- ZIP size: `228662` bytes
+- ZIP SHA-256:
+  `DDA87FB4CB71148591DA9521FC098DBDDCDB20CA921CEC5B7C79A075498FFAE6`
+- The clean-commit release pass repeated the `0/0` build, `81/81` tests and
+  complete isolated install/uninstall smoke.
+- The branch and milestone tag are local only. Stable `v1.12.1.0` and GitHub
+  release publication remain separate reviewed actions.
 
 ## Next Development Slice
 

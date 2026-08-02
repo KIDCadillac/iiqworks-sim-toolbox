@@ -9,9 +9,10 @@ Last updated: 2026-08-02
 - Freeze the functional-validation V1 at candidate file version `1.12.1.0`.
   - Reason: multiple private builds already used `1.12.0.0`; a new version is
     required so those installations can detect a future published update.
-- Use `codex/v1-freeze` as the source-freeze branch and a separate annotated
-  milestone tag. Do not use the stable release tag `v1.12.1.0` until review,
-  publication and downloaded-asset verification complete.
+- Use `codex/v1-freeze` as the source-freeze branch and
+  `v1-milestone-1.12.1.0` as the annotated local milestone tag. Do not use the
+  stable release tag `v1.12.1.0` until review, publication and downloaded-asset
+  verification complete.
 - Keep public stable `update/latest.json` pointed to the latest real release.
   Release generation writes a candidate manifest under ignored `dist/` and
   must never advertise an asset before its public URL and hash are verified.
