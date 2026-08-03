@@ -136,9 +136,23 @@ function Get-ShortcutTarget {
         [string] $Path
     )
 
-    return [IO.Path]::GetFullPath(
-        $Shell.CreateShortcut($Path).TargetPath
+    $inspectionPath = Join-Path ([IO.Path]::GetTempPath()) (
+        'iiqworks-v2-preview-shortcut-inspect-' +
+        [Guid]::NewGuid().ToString('N') +
+        '.lnk'
     )
+    try {
+        Copy-Item -LiteralPath $Path -Destination $inspectionPath -Force
+        $targetPath = $Shell.CreateShortcut($inspectionPath).TargetPath
+        if ([string]::IsNullOrWhiteSpace($targetPath)) {
+            throw "Shortcut target is empty: $Path"
+        }
+        return [IO.Path]::GetFullPath($targetPath)
+    } finally {
+        if (Test-Path -LiteralPath $inspectionPath -PathType Leaf) {
+            Remove-Item -LiteralPath $inspectionPath -Force
+        }
+    }
 }
 
 if (Test-Path -LiteralPath $scratchRoot) {
