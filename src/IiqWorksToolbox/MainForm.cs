@@ -13,6 +13,114 @@ using System.Windows.Forms;
 
 namespace IiqWorksToolbox
 {
+    internal enum PendingProfileUiActionKind
+    {
+        SelectProfile,
+        ConfirmSwitch,
+    }
+
+    internal sealed class PendingProfileUiAction
+    {
+        internal PendingProfileUiActionKind Kind { get; private set; }
+        internal string TargetProfileName { get; private set; }
+        internal long RequiredRefreshTicket { get; private set; }
+        internal string SuccessMessage { get; private set; }
+
+        internal PendingProfileUiAction(
+            PendingProfileUiActionKind kind,
+            string targetProfileName,
+            long requiredRefreshTicket,
+            string successMessage)
+        {
+            Kind = kind;
+            TargetProfileName = targetProfileName;
+            RequiredRefreshTicket = requiredRefreshTicket;
+            SuccessMessage = successMessage;
+        }
+
+        internal bool Matches(ToolboxStatus status)
+        {
+            if (status == null || string.IsNullOrWhiteSpace(TargetProfileName))
+            {
+                return false;
+            }
+
+            var targetExists = status.Profiles.Any(profile =>
+                profile != null &&
+                string.IsNullOrWhiteSpace(profile.Error) &&
+                string.Equals(
+                    profile.Name,
+                    TargetProfileName,
+                    StringComparison.OrdinalIgnoreCase));
+            if (!targetExists)
+            {
+                return false;
+            }
+
+            return Kind != PendingProfileUiActionKind.ConfirmSwitch ||
+                string.Equals(
+                    status.ActiveProfile,
+                    TargetProfileName,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    internal sealed class ProfileRefreshSequencer
+    {
+        private long nextTicket;
+        private PendingProfileUiAction pendingAction;
+
+        internal bool HasPendingAction
+        {
+            get { return pendingAction != null; }
+        }
+
+        internal long NextTicket()
+        {
+            nextTicket = checked(nextTicket + 1L);
+            return nextTicket;
+        }
+
+        internal void Register(
+            PendingProfileUiActionKind kind,
+            string targetProfileName,
+            long requiredRefreshTicket,
+            string successMessage)
+        {
+            if (pendingAction != null)
+            {
+                throw new InvalidOperationException(
+                    "已有配置操作正在等待状态刷新。");
+            }
+            pendingAction = new PendingProfileUiAction(
+                kind,
+                targetProfileName,
+                requiredRefreshTicket,
+                successMessage);
+        }
+
+        internal PendingProfileUiAction PendingFor(long appliedRefreshTicket)
+        {
+            return pendingAction != null &&
+                appliedRefreshTicket >= pendingAction.RequiredRefreshTicket
+                    ? pendingAction
+                    : null;
+        }
+
+        internal void Complete(PendingProfileUiAction action)
+        {
+            if (object.ReferenceEquals(pendingAction, action))
+            {
+                pendingAction = null;
+            }
+        }
+
+        internal void Clear()
+        {
+            pendingAction = null;
+        }
+    }
+
     internal sealed class MainForm : Form
     {
         private enum WindowButtonGlyph
@@ -47,28 +155,59 @@ namespace IiqWorksToolbox
         private readonly DataGridView profileGrid;
         private readonly ListBox packageList;
         private readonly Button restoreProfileButton;
+        private readonly Button createProfileButton;
+        private readonly Button cloneProfileButton;
+        private readonly Button renameProfileButton;
+        private readonly Button deleteProfileButton;
         private readonly Button activateButton;
         private readonly Button productKeyModeButton;
         private readonly Button installPackageButton;
         private readonly Button removePackageButton;
+        private readonly Button editProfileContentsButton;
         private readonly Button updateButton;
+        private readonly Button stopVisualComponentsButton;
+        private readonly ToolboxNavigationRail navigationRail;
         private readonly RepositoryPanel repositoryPanel;
+        private readonly ConfigurationWorkbenchPanel configurationWorkbenchPanel;
         private readonly OnlineRepositoryPanel onlineRepositoryPanel;
         private readonly LicensePanel licensePanel;
+        private readonly DeviceManagerPanel deviceManagerPanel;
         private PathSettingsPanel pathSettingsPanel;
+        private readonly TabPage profileTab;
+        private readonly TabPage profileSwitchTab;
+        private readonly TabPage repositoryTab;
+        private readonly TabPage onlineRepositoryTab;
+        private readonly TabPage licenseTab;
+        private readonly TabPage deviceManagerTab;
         private readonly TabPage pathTab;
-        private readonly TabControl rightTabs;
+        private readonly Panel profileSwitchCard;
+        private readonly DarkTabControl rightTabs;
         private ToolboxStatus currentStatus;
+        private WorkspaceContext workspaceContext;
+        private AppRoute activeRoute = AppRoute.ConfigurationSwitch;
+        private RepositorySource activeRepositorySource =
+            RepositorySource.Local;
         private bool initialStatusLoaded;
         private bool repositoryLoaded;
         private bool onlineRepositoryLoaded;
         private bool previewCaptureMode;
+        private bool formShown;
+        private bool licenseWorkspaceNoticeShowing;
+        private bool allowLicenseTabSelection;
+        private int pendingLicenseSection = -1;
         private bool refreshRunning;
         private bool refreshQueued;
         private bool repositoryRefreshQueued;
         private bool updateCheckRunning;
+        private bool visualComponentsStopRunning;
+        private bool configurationWorkbenchBusy;
+        private readonly ProfileRefreshSequencer profileRefreshSequencer =
+            new ProfileRefreshSequencer();
+        private long queuedRefreshTicket;
         private string queuedRefreshMessage;
+        private bool? queuedRefreshMessageSuccess;
         private string queuedSimVersion;
+        private int profileLocationHoverRow = -1;
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
@@ -233,6 +372,36 @@ namespace IiqWorksToolbox
             };
             Controls.Add(footer);
 
+            var footerLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            footerLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            footerLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 184F));
+            footerLayout.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            footer.Controls.Add(footerLayout);
+
+            stopVisualComponentsButton = CreateButton(
+                "结束 VC 后台进程",
+                false);
+            stopVisualComponentsButton.Dock = DockStyle.Fill;
+            stopVisualComponentsButton.Margin = new Padding(8, 0, 0, 0);
+            stopVisualComponentsButton.Visible = false;
+            stopVisualComponentsButton.Enabled = false;
+            stopVisualComponentsButton.Click += async delegate
+            {
+                await StopVisualComponentsEngineAsync();
+            };
+            footerLayout.Controls.Add(stopVisualComponentsButton, 1, 0);
+
             operationStatusLabel = NewLabel(
                 "工具启动后只读取状态，不会自动修改任何配置。",
                 9F,
@@ -240,7 +409,7 @@ namespace IiqWorksToolbox
                 MutedColor);
             operationStatusLabel.Dock = DockStyle.Fill;
             operationStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            footer.Controls.Add(operationStatusLabel);
+            footerLayout.Controls.Add(operationStatusLabel, 0, 0);
 
             var content = new TableLayoutPanel
             {
@@ -250,7 +419,7 @@ namespace IiqWorksToolbox
                 ColumnCount = 2,
                 RowCount = 1,
             };
-            content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0F));
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 218F));
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             Controls.Add(content);
             content.BringToFront();
@@ -266,6 +435,11 @@ namespace IiqWorksToolbox
             left.RowStyles.Add(new RowStyle(SizeType.Percent, 56F));
             left.RowStyles.Add(new RowStyle(SizeType.Percent, 44F));
             content.Controls.Add(left, 0, 0);
+
+            navigationRail = new ToolboxNavigationRail();
+            navigationRail.RouteRequested += NavigationRailRouteRequested;
+            content.Controls.Add(navigationRail, 0, 0);
+            navigationRail.BringToFront();
 
             var activationCard = CreateCard();
             activationCard.Margin = new Padding(0, 0, 0, 14);
@@ -343,25 +517,36 @@ namespace IiqWorksToolbox
                 ItemSize = new Size(132, 40),
                 SizeMode = TabSizeMode.Fixed,
                 Padding = new Point(16, 6),
+                HeadersVisible = false,
             };
             content.Controls.Add(rightTabs, 1, 0);
 
-            var profileTab = new TabPage("配置管理")
+            profileTab = new TabPage("配置管理")
             {
                 BackColor = WindowColor,
                 Padding = new Padding(0, 10, 0, 0),
             };
-            var repositoryTab = new TabPage("软件包仓库")
+            profileSwitchTab = new TabPage("配置切换")
             {
                 BackColor = WindowColor,
                 Padding = new Padding(0, 10, 0, 0),
             };
-            var onlineRepositoryTab = new TabPage("在线下载")
+            repositoryTab = new TabPage("软件包仓库")
             {
                 BackColor = WindowColor,
                 Padding = new Padding(0, 10, 0, 0),
             };
-            var licenseTab = new TabPage("许可证管理")
+            onlineRepositoryTab = new TabPage("在线下载")
+            {
+                BackColor = WindowColor,
+                Padding = new Padding(0, 10, 0, 0),
+            };
+            licenseTab = new TabPage("许可证管理")
+            {
+                BackColor = WindowColor,
+                Padding = new Padding(0, 10, 0, 0),
+            };
+            deviceManagerTab = new TabPage("设备诊断")
             {
                 BackColor = WindowColor,
                 Padding = new Padding(0, 10, 0, 0),
@@ -371,19 +556,21 @@ namespace IiqWorksToolbox
                 BackColor = WindowColor,
                 Padding = new Padding(0, 10, 0, 0),
             };
+            rightTabs.TabPages.Add(profileSwitchTab);
             rightTabs.TabPages.Add(profileTab);
             rightTabs.TabPages.Add(repositoryTab);
             rightTabs.TabPages.Add(onlineRepositoryTab);
             rightTabs.TabPages.Add(licenseTab);
+            rightTabs.TabPages.Add(deviceManagerTab);
             rightTabs.TabPages.Add(pathTab);
 
-            var kopCard = CreateCard();
-            kopCard.Margin = new Padding(0);
-            profileTab.Controls.Add(kopCard);
+            profileSwitchCard = CreateCard();
+            profileSwitchCard.Margin = new Padding(0);
+            profileSwitchTab.Controls.Add(profileSwitchCard);
             AddCardHeader(
-                kopCard,
-                "KOP 软件包配置",
-                "选择下次启动 iiQWorks.Sim 时加载的软件包组合。");
+                profileSwitchCard,
+                "配置快速切换",
+                "保留旧版列表：查看每套软件包组合，并选择下次启动 iiQWorks.Sim 时加载的配置。");
 
             profileGrid = new DataGridView
             {
@@ -458,13 +645,17 @@ namespace IiqWorksToolbox
             profileGrid.Columns.Add(new DataGridViewButtonColumn
             {
                 Name = "ProfileLocation",
-                HeaderText = "目录",
-                Width = 64,
+                HeaderText = string.Empty,
+                Width = 52,
                 FlatStyle = FlatStyle.Flat,
                 UseColumnTextForButtonValue = false,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
                 ToolTipText = "打开配置文件所在目录",
             });
+            profileGrid.Columns["ProfileLocation"].HeaderCell.Style.Alignment =
+                DataGridViewContentAlignment.MiddleCenter;
+            profileGrid.Columns["ProfileLocation"].HeaderCell.ToolTipText =
+                "打开配置文件所在目录";
             profileGrid.Columns.Add(new DataGridViewButtonColumn
             {
                 Name = "Action",
@@ -474,10 +665,20 @@ namespace IiqWorksToolbox
                 UseColumnTextForButtonValue = false,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
             });
-            profileGrid.SelectionChanged += delegate { ShowSelectedPackages(); };
+            profileGrid.SelectionChanged += delegate
+            {
+                ShowSelectedPackages();
+                UpdateProfileManagementButtons();
+            };
             profileGrid.CellContentClick += ProfileGridCellContentClick;
             profileGrid.CellPainting += PaintProfileActionCell;
-            kopCard.Controls.Add(profileGrid);
+            profileGrid.CellMouseEnter += ProfileGridCellMouseEnter;
+            profileGrid.CellMouseLeave += ProfileGridCellMouseLeave;
+            profileGrid.MouseLeave += delegate
+            {
+                SetProfileLocationHoverRow(-1);
+            };
+            profileSwitchCard.Controls.Add(profileGrid);
 
             var packageTitle = NewLabel(
                 "配置内的软件包",
@@ -487,7 +688,7 @@ namespace IiqWorksToolbox
             packageTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             packageTitle.Location = new Point(22, 399);
             packageTitle.AutoSize = true;
-            kopCard.Controls.Add(packageTitle);
+            profileSwitchCard.Controls.Add(packageTitle);
 
             packageList = new ListBox
             {
@@ -503,13 +704,33 @@ namespace IiqWorksToolbox
             };
             packageList.SelectedIndexChanged +=
                 delegate { UpdatePackageButtons(); };
-            kopCard.Controls.Add(packageList);
+            profileSwitchCard.Controls.Add(packageList);
 
             restoreProfileButton = CreateButton("恢复上一次", false);
             restoreProfileButton.Location = new Point(502, 18);
             restoreProfileButton.Size = new Size(160, 42);
             restoreProfileButton.Click += delegate { RestoreLastProfile(); };
-            kopCard.Controls.Add(restoreProfileButton);
+            profileSwitchCard.Controls.Add(restoreProfileButton);
+
+            createProfileButton = CreateButton("新建", false);
+            createProfileButton.Size = new Size(72, 38);
+            createProfileButton.Click += delegate { CreateProfile(); };
+            profileSwitchCard.Controls.Add(createProfileButton);
+
+            cloneProfileButton = CreateButton("复制", false);
+            cloneProfileButton.Size = new Size(72, 38);
+            cloneProfileButton.Click += delegate { CloneSelectedProfile(); };
+            profileSwitchCard.Controls.Add(cloneProfileButton);
+
+            renameProfileButton = CreateButton("重命名", false);
+            renameProfileButton.Size = new Size(82, 38);
+            renameProfileButton.Click += delegate { RenameSelectedProfile(); };
+            profileSwitchCard.Controls.Add(renameProfileButton);
+
+            deleteProfileButton = CreateButton("删除", false);
+            deleteProfileButton.Size = new Size(72, 38);
+            deleteProfileButton.Click += delegate { DeleteSelectedProfile(); };
+            profileSwitchCard.Controls.Add(deleteProfileButton);
 
             installPackageButton = CreateButton("安装 .kop 到所选配置", true);
             installPackageButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
@@ -517,7 +738,8 @@ namespace IiqWorksToolbox
             installPackageButton.Size = new Size(220, 40);
             installPackageButton.Click +=
                 async delegate { await InstallPackageAsync(); };
-            kopCard.Controls.Add(installPackageButton);
+            profileSwitchCard.Controls.Add(installPackageButton);
+            installPackageButton.Visible = false;
 
             removePackageButton = CreateButton("从当前配置移除", false);
             removePackageButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
@@ -525,24 +747,59 @@ namespace IiqWorksToolbox
             removePackageButton.Size = new Size(190, 40);
             removePackageButton.Click +=
                 async delegate { await RemovePackageAsync(); };
-            kopCard.Controls.Add(removePackageButton);
+            profileSwitchCard.Controls.Add(removePackageButton);
+            removePackageButton.Visible = false;
+
+            editProfileContentsButton = CreateButton("编辑配置内容", true);
+            editProfileContentsButton.Anchor =
+                AnchorStyles.Top | AnchorStyles.Left;
+            editProfileContentsButton.Size = new Size(170, 40);
+            editProfileContentsButton.Click += delegate
+            {
+                NavigateToRoute(
+                    AppRoute.Configuration,
+                    RepositorySource.Local);
+            };
+            profileSwitchCard.Controls.Add(editProfileContentsButton);
 
             var switchHint = NewLabel(
-                "移除仅解除当前配置绑定；中央仓库和 .kop 源文件不会删除。",
+                "此页面专门用于快速切换整套配置；软件包的添加、移除和版本调整请前往“配置管理”。",
                 8.2F,
                 FontStyle.Regular,
                 MutedColor);
             switchHint.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             switchHint.Location = new Point(22, 576);
             switchHint.AutoSize = true;
-            kopCard.Controls.Add(switchHint);
+            profileSwitchCard.Controls.Add(switchHint);
 
             EventHandler layoutKopCard = delegate
             {
-                var cardWidth = Math.Max(680, kopCard.ClientSize.Width);
-                var cardHeight = Math.Max(590, kopCard.ClientSize.Height);
+                var cardWidth = Math.Max(
+                    680,
+                    profileSwitchCard.ClientSize.Width);
+                var cardHeight = Math.Max(
+                    590,
+                    profileSwitchCard.ClientSize.Height);
+                var right = cardWidth - 22;
+                restoreProfileButton.Size = new Size(132, 38);
                 restoreProfileButton.Location = new Point(
-                    cardWidth - 182,
+                    right - restoreProfileButton.Width,
+                    18);
+                right = restoreProfileButton.Left - 8;
+                deleteProfileButton.Location = new Point(
+                    right - deleteProfileButton.Width,
+                    18);
+                right = deleteProfileButton.Left - 8;
+                renameProfileButton.Location = new Point(
+                    right - renameProfileButton.Width,
+                    18);
+                right = renameProfileButton.Left - 8;
+                cloneProfileButton.Location = new Point(
+                    right - cloneProfileButton.Width,
+                    18);
+                right = cloneProfileButton.Left - 8;
+                createProfileButton.Location = new Point(
+                    right - createProfileButton.Width,
                     18);
                 profileGrid.Size = new Size(
                     cardWidth - 44,
@@ -554,24 +811,37 @@ namespace IiqWorksToolbox
                     22,
                     packageTitle.Bottom + 9);
                 packageList.Size = new Size(cardWidth - 44, 76);
-                installPackageButton.Location = new Point(
+                editProfileContentsButton.Location = new Point(
                     22,
-                    packageList.Bottom + 11);
-                removePackageButton.Location = new Point(
-                    254,
                     packageList.Bottom + 11);
                 switchHint.Location = new Point(
                     22,
-                    installPackageButton.Bottom + 11);
+                    editProfileContentsButton.Bottom + 11);
             };
-            kopCard.Resize += layoutKopCard;
-            layoutKopCard(kopCard, EventArgs.Empty);
+            profileSwitchCard.Resize += layoutKopCard;
+            layoutKopCard(profileSwitchCard, EventArgs.Empty);
+
+            configurationWorkbenchPanel = new ConfigurationWorkbenchPanel(
+                service,
+                delegate { RequestStatusRefresh(null, true); },
+                SetOperationStatus,
+                SelectLegacyProfileRow,
+                CreateProfile,
+                CloneProfileFromWorkbench,
+                RenameProfileFromWorkbench,
+                DeleteProfileFromWorkbench,
+                SwitchProfileFromWorkbench,
+                delegate { ShowOnlineRepositoryPage(false); },
+                SetConfigurationWorkbenchBusy);
+            profileTab.Controls.Add(configurationWorkbenchPanel);
+            configurationWorkbenchPanel.BringToFront();
 
             repositoryPanel = new RepositoryPanel(
                 service,
                 delegate { RefreshStatus(null); },
                 SetOperationStatus,
-                SwitchSimVersion);
+                SwitchSimVersion,
+                true);
             repositoryTab.Controls.Add(repositoryPanel);
             onlineRepositoryPanel = new OnlineRepositoryPanel(
                 service,
@@ -579,36 +849,55 @@ namespace IiqWorksToolbox
             onlineRepositoryTab.Controls.Add(onlineRepositoryPanel);
             licensePanel = new LicensePanel(service, SetOperationStatus);
             licenseTab.Controls.Add(licensePanel);
+            deviceManagerPanel = new DeviceManagerPanel(SetOperationStatus);
+            deviceManagerTab.Controls.Add(deviceManagerPanel);
             pathSettingsPanel = new PathSettingsPanel(
                 service.Paths,
                 SetOperationStatus);
             pathTab.Controls.Add(pathSettingsPanel);
 
+            rightTabs.Selecting += RightTabsSelecting;
             rightTabs.SelectedIndexChanged += async delegate
             {
-                if (rightTabs.SelectedIndex == 1 && !repositoryLoaded)
+                if (object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        repositoryTab) &&
+                    !repositoryLoaded)
                 {
                     RequestStatusRefresh(null, true);
                 }
-                if (rightTabs.SelectedIndex == 2 && !onlineRepositoryLoaded)
+                if (object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        onlineRepositoryTab) &&
+                    !onlineRepositoryLoaded)
                 {
                     onlineRepositoryLoaded = true;
                     await onlineRepositoryPanel.RefreshAsync();
                 }
-                if (rightTabs.SelectedIndex == 3)
+                if (IsDisposed || Disposing || rightTabs.IsDisposed)
                 {
-                    ShowLicenseWorkspaceNotice();
+                    return;
                 }
+                SynchronizeNavigationRoute();
             };
+            workspaceContext = WorkspaceContext.Create(
+                service.Paths,
+                new ToolboxStatus());
+            navigationRail.UpdateContext(workspaceContext);
+            SynchronizeNavigationRoute();
             EnableDoubleBuffering(this);
             Shown += async delegate
             {
+                formShown = true;
+                if (pendingLicenseSection >= 0)
+                {
+                    QueueLicenseWorkspaceNotice();
+                }
                 ToolboxAuditLog.Write(
                     "application",
                     "start",
                     true,
                     "工具箱已启动。");
-                ShowLicenseWorkspaceNotice();
                 if (!initialStatusLoaded)
                 {
                     RequestStatusRefresh(null, false);
@@ -619,17 +908,6 @@ namespace IiqWorksToolbox
                     await CheckForUpdatesAsync(true);
                 }
             };
-        }
-
-        private void ShowLicenseWorkspaceNotice()
-        {
-            if (rightTabs.SelectedIndex != 3 ||
-                previewCaptureMode ||
-                !Visible)
-            {
-                return;
-            }
-            LicenseOperationGuard.ShowWorkspaceNotice(this);
         }
 
         private async Task CheckForUpdatesAsync(bool silent)
@@ -828,36 +1106,10 @@ namespace IiqWorksToolbox
 
         private void ShowToolboxHelp()
         {
-            var version = Assembly.GetExecutingAssembly()
-                .GetName()
-                .Version
-                .ToString();
-            MessageBox.Show(
-                this,
-                "iiQWorks.Sim 插件工具箱 " + version +
-                Environment.NewLine +
-                Environment.NewLine +
-                "功能：KOP 配置、软件包仓库、许可证与 Cockpit 批量下载。" +
-                Environment.NewLine +
-                Environment.NewLine +
-                "许可证安全规则：" +
-                Environment.NewLine +
-                "• 高风险操作必须等待 5 秒并输入密码 kuka。" +
-                Environment.NewLine +
-                "• 缓存 ZIP 可能含登录会话信息，请妥善保管。" +
-                Environment.NewLine +
-                "• 随意修改可能导致软件无法启动或许可证无法归还。" +
-                Environment.NewLine +
-                Environment.NewLine +
-                "维护与支持：梁晁旭" +
-                Environment.NewLine +
-                "chaoxu.liang@kuka.com" +
-                Environment.NewLine +
-                Environment.NewLine +
-                "操作记录保存在“日志”目录；日志不会记录产品密钥、密码或完整本机路径。",
-                "关于 iiQWorks.Sim 插件工具箱",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            using (var dialog = new AboutDialog())
+            {
+                dialog.ShowDialog(this);
+            }
         }
 
         private static void EnableDoubleBuffering(Control control)
@@ -1170,34 +1422,315 @@ namespace IiqWorksToolbox
             base.WndProc(ref message);
         }
 
+        private void NavigationRailRouteRequested(
+            object sender,
+            NavigationRequestEventArgs e)
+        {
+            if (e == null || e.Route == null)
+            {
+                return;
+            }
+
+            if (object.ReferenceEquals(e.Route, AppRoute.Licensing))
+            {
+                ShowLicensePage(0);
+                return;
+            }
+
+            NavigateToRoute(e.Route, e.RepositorySource);
+            if (object.ReferenceEquals(e.Route, AppRoute.Diagnostics))
+            {
+                deviceManagerPanel.ShowSection(0);
+            }
+        }
+
+        private void NavigateToRoute(
+            AppRoute route,
+            RepositorySource repositorySource)
+        {
+            if (route == null)
+            {
+                return;
+            }
+
+            var pageSelected = true;
+            if (object.ReferenceEquals(route, AppRoute.Configuration))
+            {
+                if (object.ReferenceEquals(
+                    activeRoute,
+                    AppRoute.ConfigurationSwitch))
+                {
+                    var selectedProfile = GetSelectedProfile();
+                    if (selectedProfile != null)
+                    {
+                        configurationWorkbenchPanel.SelectProfile(
+                            selectedProfile.Name);
+                    }
+                }
+                rightTabs.SelectedTab = profileTab;
+            }
+            else if (object.ReferenceEquals(
+                route,
+                AppRoute.ConfigurationSwitch))
+            {
+                rightTabs.SelectedTab = profileSwitchTab;
+            }
+            else if (object.ReferenceEquals(route, AppRoute.Repository))
+            {
+                rightTabs.SelectedTab =
+                    repositorySource == RepositorySource.Online
+                        ? onlineRepositoryTab
+                        : repositoryTab;
+            }
+            else if (object.ReferenceEquals(route, AppRoute.Diagnostics))
+            {
+                rightTabs.SelectedTab = deviceManagerTab;
+            }
+            else if (object.ReferenceEquals(route, AppRoute.Settings))
+            {
+                rightTabs.SelectedTab = pathTab;
+            }
+            else
+            {
+                pageSelected = false;
+            }
+
+            if (pageSelected)
+            {
+                SynchronizeNavigationRoute();
+            }
+        }
+
+        private void SynchronizeNavigationRoute()
+        {
+            var selectedPage = rightTabs.SelectedTab;
+            var route = AppRoute.ConfigurationSwitch;
+            var repositorySource = RepositorySource.Local;
+            if (object.ReferenceEquals(selectedPage, profileTab))
+            {
+                route = AppRoute.Configuration;
+            }
+            else if (object.ReferenceEquals(selectedPage, profileSwitchTab))
+            {
+                route = AppRoute.ConfigurationSwitch;
+            }
+            else if (object.ReferenceEquals(selectedPage, repositoryTab))
+            {
+                route = AppRoute.Repository;
+            }
+            else if (object.ReferenceEquals(selectedPage, onlineRepositoryTab))
+            {
+                route = AppRoute.Repository;
+                repositorySource = RepositorySource.Online;
+            }
+            else if (object.ReferenceEquals(selectedPage, licenseTab))
+            {
+                route = AppRoute.Licensing;
+            }
+            else if (object.ReferenceEquals(selectedPage, deviceManagerTab))
+            {
+                route = AppRoute.Diagnostics;
+            }
+            else if (object.ReferenceEquals(selectedPage, pathTab))
+            {
+                route = AppRoute.Settings;
+            }
+
+            activeRoute = route;
+            activeRepositorySource = repositorySource;
+            navigationRail.SetActiveRoute(route, repositorySource);
+        }
+
+        internal string ActiveRouteId
+        {
+            get { return activeRoute == null ? null : activeRoute.Id; }
+        }
+
+        internal WorkspaceContext CurrentWorkspaceContext
+        {
+            get { return workspaceContext; }
+        }
+
+        internal bool V2ShellConfigured
+        {
+            get
+            {
+                return navigationRail != null &&
+                    navigationRail.Dock == DockStyle.Fill &&
+                    !rightTabs.HeadersVisible;
+            }
+        }
+
+        internal bool NavigationSelectionMatchesCurrentPage
+        {
+            get
+            {
+                return string.Equals(
+                        navigationRail.ActiveRouteId,
+                        ActiveRouteId,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    (!object.ReferenceEquals(activeRoute, AppRoute.Repository) ||
+                        navigationRail.ActiveRepositorySource ==
+                            activeRepositorySource);
+            }
+        }
+
+        internal bool PerformV2RouteClickForPreview(
+            string routeId,
+            RepositorySource repositorySource)
+        {
+            if (!previewCaptureMode)
+            {
+                return false;
+            }
+
+            var route = AppRoute.Find(routeId);
+            if (object.ReferenceEquals(route, AppRoute.Repository) &&
+                repositorySource == RepositorySource.Online)
+            {
+                onlineRepositoryLoaded = true;
+            }
+
+            return navigationRail.PerformRouteClickForPreview(
+                routeId,
+                repositorySource);
+        }
+
+        internal bool ActiveRouteHostsExpectedV1Page
+        {
+            get
+            {
+                if (object.ReferenceEquals(activeRoute, AppRoute.Configuration))
+                {
+                    return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        profileTab);
+                }
+                if (object.ReferenceEquals(
+                    activeRoute,
+                    AppRoute.ConfigurationSwitch))
+                {
+                    return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        profileSwitchTab);
+                }
+                if (object.ReferenceEquals(activeRoute, AppRoute.Repository))
+                {
+                    return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        activeRepositorySource == RepositorySource.Online
+                            ? onlineRepositoryTab
+                            : repositoryTab);
+                }
+                if (object.ReferenceEquals(activeRoute, AppRoute.Diagnostics))
+                {
+                    return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        deviceManagerTab);
+                }
+                if (object.ReferenceEquals(activeRoute, AppRoute.Licensing))
+                {
+                    return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        licenseTab);
+                }
+                if (object.ReferenceEquals(activeRoute, AppRoute.Settings))
+                {
+                    return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        pathTab);
+                }
+                return false;
+            }
+        }
+
+        internal bool WorkspaceContextMatchesV1Status
+        {
+            get
+            {
+                return workspaceContext != null &&
+                    currentStatus != null &&
+                    string.Equals(
+                        workspaceContext.ActiveProfile,
+                        currentStatus.ActiveProfile,
+                        StringComparison.Ordinal) &&
+                    workspaceContext.ProfileCount ==
+                        currentStatus.Profiles.Count &&
+                    workspaceContext.RepositoryPackageCount ==
+                        currentStatus.RepositoryPackages.Count;
+            }
+        }
+
         internal void ShowRepositoryPage()
         {
-            rightTabs.SelectedIndex = 1;
+            NavigateToRoute(AppRoute.Repository, RepositorySource.Local);
+        }
+
+        internal void ShowConfigurationSwitchPage()
+        {
+            NavigateToRoute(
+                AppRoute.ConfigurationSwitch,
+                RepositorySource.Local);
         }
 
         internal void ShowLicensePage(int section)
         {
-            rightTabs.SelectedIndex = 3;
-            licensePanel.RefreshMode();
-            licensePanel.ShowSection(section);
+            pendingLicenseSection = section;
+            if (previewCaptureMode)
+            {
+                allowLicenseTabSelection = true;
+                try
+                {
+                    rightTabs.SelectedTab = licenseTab;
+                }
+                finally
+                {
+                    allowLicenseTabSelection = false;
+                }
+                SynchronizeNavigationRoute();
+                licensePanel.RefreshMode();
+                licensePanel.ShowSection(section);
+                pendingLicenseSection = -1;
+                return;
+            }
+
+            QueueLicenseWorkspaceNotice();
         }
 
         internal void ShowOnlineRepositoryPage(bool preview)
         {
             onlineRepositoryLoaded = true;
-            rightTabs.SelectedIndex = 2;
+            NavigateToRoute(AppRoute.Repository, RepositorySource.Online);
             if (preview)
             {
                 onlineRepositoryPanel.LoadPreviewData();
             }
         }
 
+        internal bool SelectOnlinePackageTypeForPreview(string packageType)
+        {
+            return onlineRepositoryPanel.SelectPackageTypeForPreview(
+                packageType);
+        }
+
         internal void ShowPathSettingsPage()
         {
-            rightTabs.SelectedIndex = 4;
+            NavigateToRoute(AppRoute.Settings, RepositorySource.Local);
+        }
+
+        internal void ShowDeviceManagerPage(int section)
+        {
+            NavigateToRoute(AppRoute.Diagnostics, RepositorySource.Local);
+            deviceManagerPanel.ShowSection(section);
         }
 
         internal void SelectProfileForPreview(string profileName)
+        {
+            SelectLegacyProfileRow(profileName);
+            configurationWorkbenchPanel.SelectProfileForPreview(profileName);
+        }
+
+        private void SelectLegacyProfileRow(string profileName)
         {
             if (string.IsNullOrWhiteSpace(profileName))
             {
@@ -1214,9 +1747,9 @@ namespace IiqWorksToolbox
                         profileName,
                         StringComparison.OrdinalIgnoreCase);
                 });
+            profileGrid.ClearSelection();
             if (row != null)
             {
-                profileGrid.ClearSelection();
                 row.Selected = true;
                 profileGrid.CurrentCell = row.Cells[0];
             }
@@ -1228,33 +1761,464 @@ namespace IiqWorksToolbox
             ApplyStatus(
                 service.ReadStatus(includeRepository),
                 null,
-                includeRepository);
+                includeRepository,
+                null);
         }
 
-        private void RefreshStatus(string message)
+        internal void LoadConfigurationWorkbenchPreview()
+        {
+            previewCaptureMode = true;
+            initialStatusLoaded = true;
+            repositoryLoaded = true;
+            onlineRepositoryLoaded = true;
+            NavigateToRoute(AppRoute.Configuration, RepositorySource.Local);
+            configurationWorkbenchPanel.LoadPreviewData();
+            activeProfileLabel.Text =
+                "当前配置：pipeline-simulator";
+            runtimeStatusLabel.Text = "V2 预览 · 零网络、零写入";
+        }
+
+        internal void LoadConfigurationSwitchPreview()
+        {
+            previewCaptureMode = true;
+            var status = new ToolboxStatus
+            {
+                ActiveProfile = "pipeline-simulator",
+            };
+            var activeProfile = new KopProfileInfo
+            {
+                Name = "pipeline-simulator",
+                FilePath = Path.Combine(
+                    service.Paths.ProfilesRoot,
+                    "pipeline-simulator.profile"),
+            };
+            activeProfile.Packages.Add(new OptionPackageInfo
+            {
+                Name = "iiQKA.Base",
+                Version = "1.2.0",
+            });
+            activeProfile.Packages.Add(new OptionPackageInfo
+            {
+                Name = "GripperControl",
+                Version = "1.4.2",
+            });
+            var commissioningProfile = new KopProfileInfo
+            {
+                Name = "commissioning-cell",
+                FilePath = Path.Combine(
+                    service.Paths.ProfilesRoot,
+                    "commissioning-cell.profile"),
+            };
+            commissioningProfile.Packages.Add(new OptionPackageInfo
+            {
+                Name = "iiQKA.Vision",
+                Version = "2.1.0",
+            });
+            var minimalProfile = new KopProfileInfo
+            {
+                Name = "minimal-startup",
+                FilePath = Path.Combine(
+                    service.Paths.ProfilesRoot,
+                    "minimal-startup.profile"),
+            };
+            status.Profiles.Add(activeProfile);
+            status.Profiles.Add(commissioningProfile);
+            status.Profiles.Add(minimalProfile);
+            ApplyStatus(status, null, false, null);
+            NavigateToRoute(
+                AppRoute.ConfigurationSwitch,
+                RepositorySource.Local);
+            activeProfileLabel.Text =
+                "当前配置：pipeline-simulator";
+            runtimeStatusLabel.Text = "V2 预览 · 零网络、零写入";
+        }
+
+        internal bool ConfigurationSwitchPageReadyForProbe
+        {
+            get
+            {
+                return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        profileSwitchTab) &&
+                    object.ReferenceEquals(
+                        profileSwitchCard.Parent,
+                        profileSwitchTab) &&
+                    profileSwitchTab.Controls.GetChildIndex(
+                        profileSwitchCard) == 0 &&
+                    object.ReferenceEquals(
+                        profileGrid.Parent,
+                        profileSwitchCard) &&
+                    profileGrid.Columns["Action"] != null &&
+                    object.ReferenceEquals(
+                        editProfileContentsButton.Parent,
+                        profileSwitchCard);
+            }
+        }
+
+        internal bool ConfigurationSwitchIsStartupPageForProbe
+        {
+            get
+            {
+                return object.ReferenceEquals(
+                        activeRoute,
+                        AppRoute.ConfigurationSwitch) &&
+                    object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        profileSwitchTab) &&
+                    NavigationSelectionMatchesCurrentPage;
+            }
+        }
+
+        internal bool ConfigurationSwitchPackagesReadOnlyForProbe
+        {
+            get
+            {
+                return !installPackageButton.Visible &&
+                    !removePackageButton.Visible;
+            }
+        }
+
+        internal int ConfigurationSwitchProfileCountForProbe
+        {
+            get { return profileGrid.Rows.Count; }
+        }
+
+        internal string LegacySelectedProfileNameForProbe
+        {
+            get
+            {
+                var profile = GetSelectedProfile();
+                return profile == null ? string.Empty : profile.Name;
+            }
+        }
+
+        internal string WorkbenchSelectedProfileNameForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SelectedProfileNameForProbe;
+            }
+        }
+
+        internal bool ExerciseConfigurationSwitchSelectionHandoffForProbe(
+            string profileName)
+        {
+            if (!previewCaptureMode ||
+                !object.ReferenceEquals(
+                    activeRoute,
+                    AppRoute.ConfigurationSwitch))
+            {
+                return false;
+            }
+
+            SelectLegacyProfileRow(profileName);
+            NavigateToRoute(
+                AppRoute.Configuration,
+                RepositorySource.Local);
+            return string.Equals(
+                    ActiveRouteId,
+                    AppRoute.ConfigurationId,
+                    StringComparison.Ordinal) &&
+                string.Equals(
+                    configurationWorkbenchPanel
+                        .SelectedProfileNameForProbe,
+                    profileName,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal bool WorkbenchConfigurationLeftForProbe
+        {
+            get
+            {
+                return object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        profileTab) &&
+                    configurationWorkbenchPanel.Visible &&
+                    profileTab.Controls.GetChildIndex(
+                        configurationWorkbenchPanel) == 0 &&
+                    configurationWorkbenchPanel
+                        .HorizontalLayoutReadyForProbe &&
+                    configurationWorkbenchPanel.LeftPanePercentForProbe > 0;
+            }
+        }
+
+        internal bool WorkbenchCatalogRightForProbe
+        {
+            get
+            {
+                return WorkbenchConfigurationLeftForProbe &&
+                    configurationWorkbenchPanel.LeftPanePercentForProbe < 100;
+            }
+        }
+
+        internal int WorkbenchLeftPanePercentForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .LeftPanePercentForProbe;
+            }
+        }
+
+        internal bool WorkbenchSplitLayoutFollowsPolicyForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SplitLayoutFollowsPolicyForProbe;
+            }
+        }
+
+        internal bool WorkbenchDropTargetsConfiguredForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .DropTargetsConfiguredForProbe;
+            }
+        }
+
+        internal ResourceCatalogSource WorkbenchSelectedSourceForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SelectedSourceForProbe;
+            }
+        }
+
+        internal bool WorkbenchPreviewModeForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel.PreviewModeForProbe;
+            }
+        }
+
+        internal int WorkbenchNetworkCallCountForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .NetworkCallCountForProbe;
+            }
+        }
+
+        internal int WorkbenchMutationCallCountForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .MutationCallCountForProbe;
+            }
+        }
+
+        internal bool ExerciseWorkbenchBusyGateForProbe()
+        {
+            if (!previewCaptureMode || refreshRunning)
+            {
+                return false;
+            }
+
+            SetConfigurationWorkbenchBusy(true);
+            var locked = configurationWorkbenchBusy &&
+                !simVersionComboBox.Enabled;
+            SetConfigurationWorkbenchBusy(false);
+            return locked &&
+                !configurationWorkbenchBusy &&
+                simVersionComboBox.Enabled;
+        }
+
+        internal string[] WorkbenchLocalResourceIdsForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .LocalResourceIdsForProbe;
+            }
+        }
+
+        internal bool SelectWorkbenchSourceForPreview(
+            ResourceCatalogSource source)
+        {
+            return configurationWorkbenchPanel
+                .SelectSourceForPreview(source);
+        }
+
+        internal bool SelectWorkbenchProfileForPreview(string profileName)
+        {
+            return configurationWorkbenchPanel
+                .SelectProfileForPreview(profileName);
+        }
+
+        internal ConfigurationResourceDragToken
+            CreateWorkbenchDragTokenForPreview(string resourceId)
+        {
+            return configurationWorkbenchPanel
+                .CreateDragTokenForPreview(resourceId);
+        }
+
+        internal ConfigurationWorkbenchDecision
+            EvaluateWorkbenchAddForPreview(
+                string resourceId,
+                string revision)
+        {
+            return configurationWorkbenchPanel.EvaluateAddForPreview(
+                resourceId,
+                revision);
+        }
+
+        internal ConfigurationWorkbenchDecision
+            EvaluateWorkbenchRemoveForPreview(
+                string resourceId,
+                string revision)
+        {
+            return configurationWorkbenchPanel.EvaluateRemoveForPreview(
+                resourceId,
+                revision);
+        }
+
+        internal bool WorkbenchTokenResolvesForPreview(
+            string resourceId,
+            string revision)
+        {
+            return configurationWorkbenchPanel
+                .ResolvesDragTokenForPreview(resourceId, revision);
+        }
+
+        private void RightTabsSelecting(
+            object sender,
+            TabControlCancelEventArgs e)
+        {
+            if (configurationWorkbenchBusy &&
+                !object.ReferenceEquals(e.TabPage, profileTab))
+            {
+                e.Cancel = true;
+                SetOperationStatus(
+                    "资源操作正在进行，完成前不能离开配置管理。",
+                    false);
+                return;
+            }
+            if (!object.ReferenceEquals(e.TabPage, licenseTab) ||
+                previewCaptureMode ||
+                allowLicenseTabSelection)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            pendingLicenseSection = -1;
+            QueueLicenseWorkspaceNotice();
+        }
+
+        private void QueueLicenseWorkspaceNotice()
+        {
+            if (previewCaptureMode ||
+                !formShown ||
+                licenseWorkspaceNoticeShowing)
+            {
+                return;
+            }
+
+            licenseWorkspaceNoticeShowing = true;
+            BeginInvoke(new Action(ShowLicenseWorkspaceNotice));
+        }
+
+        private void ShowLicenseWorkspaceNotice()
+        {
+            try
+            {
+                if (previewCaptureMode)
+                {
+                    return;
+                }
+
+                if (LicenseOperationGuard.ShowWorkspaceNotice(this))
+                {
+                    allowLicenseTabSelection = true;
+                    try
+                    {
+                        rightTabs.SelectedTab = licenseTab;
+                    }
+                    finally
+                    {
+                        allowLicenseTabSelection = false;
+                    }
+                    SynchronizeNavigationRoute();
+                    licensePanel.RefreshMode();
+                    if (pendingLicenseSection >= 0)
+                    {
+                        licensePanel.ShowSection(pendingLicenseSection);
+                    }
+                    return;
+                }
+            }
+            finally
+            {
+                pendingLicenseSection = -1;
+                licenseWorkspaceNoticeShowing = false;
+            }
+        }
+
+        private void RefreshStatus(
+            string message,
+            bool? messageSuccess = null)
         {
             RequestStatusRefresh(
                 message,
-                repositoryLoaded || rightTabs.SelectedIndex == 1);
+                repositoryLoaded || object.ReferenceEquals(
+                    rightTabs.SelectedTab,
+                    repositoryTab),
+                messageSuccess);
         }
 
-        private async void RequestStatusRefresh(
-            string message,
-            bool includeRepository)
+        private void SetConfigurationWorkbenchBusy(bool busy)
         {
+            configurationWorkbenchBusy = busy;
+            simVersionComboBox.Enabled = !busy && !refreshRunning;
+            navigationRail.Enabled = !busy;
+        }
+
+        private long RequestStatusRefresh(
+            string message,
+            bool includeRepository,
+            bool? messageSuccess = null,
+            PendingProfileUiActionKind? pendingActionKind = null,
+            string pendingProfileName = null,
+            string pendingSuccessMessage = null)
+        {
+            var refreshTicket = profileRefreshSequencer.NextTicket();
+            if (pendingActionKind.HasValue)
+            {
+                profileRefreshSequencer.Register(
+                    pendingActionKind.Value,
+                    pendingProfileName,
+                    refreshTicket,
+                    pendingSuccessMessage);
+            }
+
             refreshQueued = true;
+            queuedRefreshTicket = refreshTicket;
             repositoryRefreshQueued =
                 repositoryRefreshQueued || includeRepository;
             if (!string.IsNullOrWhiteSpace(message))
             {
                 queuedRefreshMessage = message;
+                queuedRefreshMessageSuccess = messageSuccess;
             }
 
             if (refreshRunning)
             {
-                return;
+                return refreshTicket;
             }
 
+            ProcessStatusRefreshQueue();
+            return refreshTicket;
+        }
+
+        private async void ProcessStatusRefreshQueue()
+        {
             refreshRunning = true;
             simVersionComboBox.Enabled = false;
             try
@@ -1262,10 +2226,13 @@ namespace IiqWorksToolbox
                 while (refreshQueued && !IsDisposed && !Disposing)
                 {
                     refreshQueued = false;
+                    var applyingRefreshTicket = queuedRefreshTicket;
                     var loadRepository = repositoryRefreshQueued;
                     repositoryRefreshQueued = false;
                     var pendingMessage = queuedRefreshMessage;
                     queuedRefreshMessage = null;
+                    var pendingMessageSuccess = queuedRefreshMessageSuccess;
+                    queuedRefreshMessageSuccess = null;
 
                     var nextStatus = await Task.Run(
                         () => service.ReadStatus(loadRepository));
@@ -1277,7 +2244,9 @@ namespace IiqWorksToolbox
                     ApplyStatus(
                         nextStatus,
                         pendingMessage,
-                        loadRepository);
+                        loadRepository,
+                        pendingMessageSuccess);
+                    CompletePendingProfileUiAction(applyingRefreshTicket);
                 }
             }
             catch (Exception ex)
@@ -1292,7 +2261,7 @@ namespace IiqWorksToolbox
             finally
             {
                 refreshRunning = false;
-                simVersionComboBox.Enabled = true;
+                simVersionComboBox.Enabled = !configurationWorkbenchBusy;
                 if (!string.IsNullOrWhiteSpace(queuedSimVersion) &&
                     !IsDisposed &&
                     !Disposing)
@@ -1307,10 +2276,15 @@ namespace IiqWorksToolbox
         private void ApplyStatus(
             ToolboxStatus status,
             string message,
-            bool includeRepository)
+            bool includeRepository,
+            bool? messageSuccess)
         {
             currentStatus = status;
             initialStatusLoaded = true;
+            workspaceContext = WorkspaceContext.Create(
+                service.Paths,
+                currentStatus);
+            navigationRail.UpdateContext(workspaceContext);
             activeProfileLabel.Text = string.IsNullOrWhiteSpace(currentStatus.ActiveProfile)
                 ? "当前配置：未知"
                 : "当前配置：" + currentStatus.ActiveProfile;
@@ -1330,6 +2304,13 @@ namespace IiqWorksToolbox
                 !service.Paths.SimInstalled || blocked
                     ? WarningColor
                     : SuccessColor;
+
+            var engineStopAvailable =
+                currentStatus.VisualComponentsEngineProcessCount > 0;
+            stopVisualComponentsButton.Visible =
+                engineStopAvailable || visualComponentsStopRunning;
+            stopVisualComponentsButton.Enabled =
+                engineStopAvailable && !visualComponentsStopRunning;
 
             if (currentStatus.CredentialLicensingEnabled.HasValue)
             {
@@ -1427,8 +2408,12 @@ namespace IiqWorksToolbox
                 repositoryLoaded = true;
                 repositoryPanel.RefreshData(currentStatus);
             }
+            configurationWorkbenchPanel.RefreshData(
+                currentStatus,
+                includeRepository);
             licensePanel.RefreshMode();
             UpdatePackageButtons();
+            UpdateProfileManagementButtons();
 
             if (!string.IsNullOrWhiteSpace(currentStatus.Error))
             {
@@ -1436,20 +2421,31 @@ namespace IiqWorksToolbox
             }
             else if (blocked)
             {
+                var engineHint =
+                    currentStatus.VisualComponentsEngineProcessCount > 0
+                        ? "若工程已保存并关闭，可使用右侧“结束 VC 后台进程”。"
+                        : "这些进程不会被工具自动结束。";
+                var blockedMessage = string.Format(
+                    "检测到 {0} 个 Sim/VC 相关进程，配置切换保持锁定。{1}",
+                    currentStatus.BlockingProcesses.Count,
+                    engineHint);
                 SetOperationStatus(
-                    "检测到：" + string.Join("、", currentStatus.BlockingProcesses) +
-                    "。工具不会结束这些进程。",
+                    string.IsNullOrWhiteSpace(message)
+                        ? blockedMessage
+                        : message + " " + blockedMessage,
                     false);
+            }
+            else if (!string.IsNullOrWhiteSpace(message))
+            {
+                SetOperationStatus(
+                    message,
+                    messageSuccess.GetValueOrDefault(true));
             }
             else if (!service.Paths.SimInstalled)
             {
                 SetOperationStatus(
                     "未安装/未找到 iiQWorks.Sim；可在“路径设置”中手动指定。",
                     false);
-            }
-            else if (!string.IsNullOrWhiteSpace(message))
-            {
-                SetOperationStatus(message, true);
             }
         }
 
@@ -1518,6 +2514,337 @@ namespace IiqWorksToolbox
                     StringComparison.OrdinalIgnoreCase) &&
                 packageList.SelectedItem is OptionPackageInfo &&
                 !blocked;
+        }
+
+        private void UpdateProfileManagementButtons()
+        {
+            if (createProfileButton == null ||
+                cloneProfileButton == null ||
+                renameProfileButton == null ||
+                deleteProfileButton == null)
+            {
+                return;
+            }
+
+            var profile = GetSelectedProfile();
+            var blocked = currentStatus != null &&
+                currentStatus.BlockingProcesses.Count > 0;
+            var available = currentStatus != null &&
+                service.Paths.SimInstalled &&
+                !blocked &&
+                !profileRefreshSequencer.HasPendingAction;
+            var selectedValid = available &&
+                profile != null &&
+                string.IsNullOrWhiteSpace(profile.Error);
+
+            createProfileButton.Enabled = available;
+            cloneProfileButton.Enabled = selectedValid;
+            renameProfileButton.Enabled = selectedValid;
+            deleteProfileButton.Enabled = selectedValid &&
+                !string.Equals(
+                    profile.Name,
+                    currentStatus.ActiveProfile,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void CreateProfile()
+        {
+            if (!CanBeginProfileMutation())
+            {
+                return;
+            }
+            string profileName;
+            if (!ProfileManagementDialog.TryGetName(
+                this,
+                "新建配置",
+                "创建一个不带附加软件包的配置。正式写入前会检查 Sim 进程和名称。",
+                SuggestProfileName("New_Profile"),
+                "创建",
+                out profileName))
+            {
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.CreateProfile(profileName, null, false),
+                profileName);
+        }
+
+        private void CloneSelectedProfile()
+        {
+            var profile = GetSelectedProfile();
+            if (profile == null)
+            {
+                return;
+            }
+            CloneProfileFromWorkbench(profile.Name);
+        }
+
+        private void CloneProfileFromWorkbench(string sourceProfileName)
+        {
+            if (!CanBeginProfileMutation())
+            {
+                return;
+            }
+            var profile = FindStatusProfile(sourceProfileName);
+            if (profile == null)
+            {
+                SetOperationStatus(
+                    "所选配置已变化，请刷新后重新选择。",
+                    false);
+                return;
+            }
+
+            string profileName;
+            if (!ProfileManagementDialog.TryGetName(
+                this,
+                "复制配置",
+                "原样复制“" + profile.Name +
+                "”，源配置不会被重新写入或改变。",
+                SuggestProfileName(profile.Name + "_copy"),
+                "复制",
+                out profileName))
+            {
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.CreateProfile(profileName, profile.Name, false),
+                profileName);
+        }
+
+        private void RenameSelectedProfile()
+        {
+            var profile = GetSelectedProfile();
+            if (profile == null)
+            {
+                return;
+            }
+            RenameProfileFromWorkbench(profile.Name);
+        }
+
+        private void RenameProfileFromWorkbench(string sourceProfileName)
+        {
+            if (!CanBeginProfileMutation())
+            {
+                return;
+            }
+            var profile = FindStatusProfile(sourceProfileName);
+            if (profile == null)
+            {
+                SetOperationStatus(
+                    "所选配置已变化，请刷新后重新选择。",
+                    false);
+                return;
+            }
+
+            string profileName;
+            if (!ProfileManagementDialog.TryGetName(
+                this,
+                "重命名配置",
+                "重命名“" + profile.Name +
+                "”。若它是活动配置，活动指针也会原子更新。",
+                profile.Name,
+                "重命名",
+                out profileName))
+            {
+                return;
+            }
+
+            if (string.Equals(
+                profile.Name,
+                profileName,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                SetOperationStatus("配置名称没有变化。", true);
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.RenameProfile(profile.Name, profileName, false),
+                profileName);
+        }
+
+        private void DeleteSelectedProfile()
+        {
+            var profile = GetSelectedProfile();
+            if (profile == null)
+            {
+                return;
+            }
+            DeleteProfileFromWorkbench(profile.Name);
+        }
+
+        private void DeleteProfileFromWorkbench(string profileName)
+        {
+            if (!CanBeginProfileMutation())
+            {
+                return;
+            }
+            var profile = FindStatusProfile(profileName);
+            if (profile == null)
+            {
+                SetOperationStatus(
+                    "所选配置已变化，请刷新后重新选择。",
+                    false);
+                return;
+            }
+            if (!ProfileManagementDialog.ConfirmDelete(this, profile.Name))
+            {
+                return;
+            }
+
+            CompleteProfileMutation(
+                service.DeleteProfile(profile.Name, false));
+        }
+
+        private KopProfileInfo FindStatusProfile(string profileName)
+        {
+            if (currentStatus == null || string.IsNullOrWhiteSpace(profileName))
+            {
+                return null;
+            }
+            return currentStatus.Profiles.FirstOrDefault(item =>
+                item != null && string.Equals(
+                    item.Name,
+                    profileName,
+                    StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void CompleteProfileMutation(
+            OperationResult result,
+            string preferredProfileName = null)
+        {
+            SetOperationStatus(result.Message, result.Success);
+            if (result.Success && !string.IsNullOrWhiteSpace(
+                    preferredProfileName))
+            {
+                RequestStatusRefresh(
+                    result.Message,
+                    repositoryLoaded || object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        repositoryTab),
+                    true,
+                    PendingProfileUiActionKind.SelectProfile,
+                    preferredProfileName,
+                    result.Message +
+                        " 已选中该配置；设为当前后即可添加或移除软件包。");
+                return;
+            }
+            RefreshStatus(result.Success ? result.Message : null);
+        }
+
+        private OperationResult SwitchProfileFromWorkbench(string profileName)
+        {
+            if (!CanBeginProfileMutation())
+            {
+                return OperationResult.Fail(
+                    "配置状态正在刷新，请稍候再切换。");
+            }
+            if (string.IsNullOrWhiteSpace(profileName) || currentStatus == null)
+            {
+                var missing = OperationResult.Fail("请选择要切换的配置。");
+                SetOperationStatus(missing.Message, false);
+                return missing;
+            }
+            if (currentStatus.BlockingProcesses.Count > 0)
+            {
+                var blocked = OperationResult.Fail(
+                    "Sim 正在运行，配置切换已锁定；工具不会结束这些进程。");
+                SetOperationStatus(blocked.Message, false);
+                return blocked;
+            }
+
+            var result = service.SwitchProfile(profileName, false);
+            if (result.Success)
+            {
+                RequestStatusRefresh(
+                    result.Message,
+                    repositoryLoaded || object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        repositoryTab),
+                    true,
+                    PendingProfileUiActionKind.ConfirmSwitch,
+                    profileName,
+                    "已将“" + profileName +
+                        "”设为当前配置；现在可以继续编辑。");
+            }
+            else
+            {
+                RefreshStatus(null, false);
+            }
+            SetOperationStatus(result.Message, result.Success);
+            return result;
+        }
+
+        private bool CanBeginProfileMutation()
+        {
+            if (!profileRefreshSequencer.HasPendingAction)
+            {
+                return true;
+            }
+            SetOperationStatus(
+                "上一项配置操作正在刷新确认，请稍候再继续。",
+                false);
+            return false;
+        }
+
+        private void CompletePendingProfileUiAction(long appliedRefreshTicket)
+        {
+            var action = profileRefreshSequencer.PendingFor(
+                appliedRefreshTicket);
+            if (action == null)
+            {
+                return;
+            }
+            if (currentStatus == null ||
+                !string.IsNullOrWhiteSpace(currentStatus.Error) ||
+                !action.Matches(currentStatus))
+            {
+                SetOperationStatus(
+                    "配置写入已经完成，但最新状态尚未确认；" +
+                    "请点击“刷新状态”，工具不会重复执行写入。",
+                    false);
+                return;
+            }
+
+            SelectLegacyProfileRow(action.TargetProfileName);
+            if (!configurationWorkbenchPanel.SelectProfile(
+                    action.TargetProfileName))
+            {
+                SetOperationStatus(
+                    "配置状态已确认，但界面选择尚未同步；请刷新状态。",
+                    false);
+                return;
+            }
+
+            profileRefreshSequencer.Complete(action);
+            UpdateProfileManagementButtons();
+            SetOperationStatus(action.SuccessMessage, true);
+        }
+
+        private string SuggestProfileName(string baseName)
+        {
+            var existing = currentStatus == null
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(
+                    currentStatus.Profiles.Select(item => item.Name),
+                    StringComparer.OrdinalIgnoreCase);
+            if (!existing.Contains(baseName))
+            {
+                return baseName;
+            }
+
+            for (var index = 2; index < 1000; index++)
+            {
+                var candidate = baseName + "_" + index;
+                if (!existing.Contains(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return baseName + "_" + DateTime.Now.ToString("yyyyMMddHHmmss");
         }
 
         private async Task InstallPackageAsync()
@@ -1690,42 +3017,15 @@ namespace IiqWorksToolbox
                 Math.Max(20, e.CellBounds.Width - 30),
                 Math.Max(20, e.CellBounds.Height - 14));
 
-            var fillColor = current
-                ? Color.FromArgb(31, 91, 72)
-                : blocked
-                    ? Color.FromArgb(40, 49, 59)
-                    : Color.FromArgb(96, 50, 27);
-            var borderColor = current
-                ? SuccessColor
-                : blocked
-                    ? BorderColor
-                    : AccentColor;
-            var textColor = blocked ? MutedColor : Color.White;
-
-            using (var path = CreateRoundedRectangle(buttonBounds, 4))
-            using (var fill = new SolidBrush(fillColor))
-            using (var border = new Pen(borderColor))
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(border, path);
-            }
-
-            using (var font = new Font(
-                "Microsoft YaHei UI",
-                8.5F,
-                FontStyle.Bold))
-            {
-                TextRenderer.DrawText(
-                    e.Graphics,
-                    text,
-                    font,
-                    buttonBounds,
-                    textColor,
-                    TextFormatFlags.HorizontalCenter |
-                    TextFormatFlags.VerticalCenter |
-                    TextFormatFlags.EndEllipsis);
-            }
+            ToolboxTheme.PaintGridActionButton(
+                e.Graphics,
+                buttonBounds,
+                text,
+                current
+                    ? ToolboxButtonTone.Success
+                    : blocked
+                        ? ToolboxButtonTone.Disabled
+                        : ToolboxButtonTone.Secondary);
             e.Handled = true;
         }
 
@@ -1734,71 +3034,85 @@ namespace IiqWorksToolbox
         {
             e.PaintBackground(e.ClipBounds, true);
 
-            var buttonBounds = new Rectangle(
-                e.CellBounds.Left + 10,
-                e.CellBounds.Top + 7,
-                Math.Max(20, e.CellBounds.Width - 20),
-                Math.Max(20, e.CellBounds.Height - 14));
             var row = profileGrid.Rows[e.RowIndex];
             var profile = row.Tag as KopProfileInfo;
             var available =
                 profile != null &&
                 !string.IsNullOrWhiteSpace(profile.FilePath);
 
-            using (var path = CreateRoundedRectangle(buttonBounds, 4))
-            using (var fill = new SolidBrush(
-                available
-                    ? Color.FromArgb(54, 39, 29)
-                    : Color.FromArgb(40, 49, 59)))
-            using (var border = new Pen(
-                available ? AccentColor : BorderColor))
+            var hoverBounds = ToolboxTheme.CenterSquare(
+                e.CellBounds,
+                ToolboxTheme.IconButtonSize);
+            if (available && profileLocationHoverRow == e.RowIndex)
             {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(border, path);
-            }
-
-            var iconWidth = 20;
-            var iconHeight = 15;
-            var iconLeft =
-                buttonBounds.Left + (buttonBounds.Width - iconWidth) / 2;
-            var iconTop =
-                buttonBounds.Top + (buttonBounds.Height - iconHeight) / 2;
-            using (var folderPath = new GraphicsPath())
-            {
-                folderPath.AddPolygon(new[]
+                using (var hoverPath =
+                    CreateRoundedRectangle(hoverBounds, 5))
+                using (var hoverFill =
+                    new SolidBrush(ToolboxTheme.IconHover))
                 {
-                    new Point(iconLeft, iconTop + 3),
-                    new Point(iconLeft + 7, iconTop + 3),
-                    new Point(iconLeft + 10, iconTop + 6),
-                    new Point(iconLeft + iconWidth, iconTop + 6),
-                    new Point(iconLeft + iconWidth, iconTop + iconHeight),
-                    new Point(iconLeft, iconTop + iconHeight),
-                });
-                folderPath.CloseFigure();
-
-                using (var folderFill = new SolidBrush(
-                    available ? AccentColor : MutedColor))
-                using (var folderBorder = new Pen(
-                    available ? Color.FromArgb(255, 154, 79) : BorderColor))
-                {
-                    e.Graphics.FillPath(folderFill, folderPath);
-                    e.Graphics.DrawPath(folderBorder, folderPath);
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    e.Graphics.FillPath(hoverFill, hoverPath);
                 }
             }
 
-            using (var folderLip = new Pen(
-                available ? Color.FromArgb(255, 190, 138) : BorderColor))
-            {
-                e.Graphics.DrawLine(
-                    folderLip,
-                    iconLeft + 2,
-                    iconTop + 8,
-                    iconLeft + iconWidth - 2,
-                    iconTop + 8);
-            }
+            var iconColor = !available
+                ? Color.FromArgb(83, 94, 106)
+                : profileLocationHoverRow == e.RowIndex
+                    ? ToolboxTheme.Text
+                    : ToolboxTheme.Muted;
+
+            ToolboxTheme.PaintFolderIcon(
+                e.Graphics,
+                hoverBounds,
+                iconColor);
 
             e.Handled = true;
+        }
+
+        private void ProfileGridCellMouseEnter(
+            object sender,
+            DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex >= 0 &&
+                e.ColumnIndex ==
+                profileGrid.Columns["ProfileLocation"].Index)
+            {
+                SetProfileLocationHoverRow(e.RowIndex);
+                profileGrid.Cursor = Cursors.Hand;
+            }
+        }
+
+        private void ProfileGridCellMouseLeave(
+            object sender,
+            DataGridViewCellEventArgs e)
+        {
+            if (e.ColumnIndex ==
+                profileGrid.Columns["ProfileLocation"].Index)
+            {
+                SetProfileLocationHoverRow(-1);
+                profileGrid.Cursor = Cursors.Default;
+            }
+        }
+
+        private void SetProfileLocationHoverRow(int rowIndex)
+        {
+            if (profileLocationHoverRow == rowIndex)
+            {
+                return;
+            }
+
+            var columnIndex =
+                profileGrid.Columns["ProfileLocation"].Index;
+            var previous = profileLocationHoverRow;
+            profileLocationHoverRow = rowIndex;
+            if (previous >= 0 && previous < profileGrid.Rows.Count)
+            {
+                profileGrid.InvalidateCell(columnIndex, previous);
+            }
+            if (rowIndex >= 0 && rowIndex < profileGrid.Rows.Count)
+            {
+                profileGrid.InvalidateCell(columnIndex, rowIndex);
+            }
         }
 
         private static GraphicsPath CreateRoundedRectangle(
@@ -1939,6 +3253,14 @@ namespace IiqWorksToolbox
 
         private void SwitchSimVersion()
         {
+            if (configurationWorkbenchBusy)
+            {
+                SelectHeaderSimVersion(service.Paths.SimVersion);
+                SetOperationStatus(
+                    "资源操作正在进行，完成后才能切换 Sim 版本。",
+                    false);
+                return;
+            }
             var selected = simVersionComboBox.SelectedItem as SimVersionInfo;
             if (selected == null)
             {
@@ -1949,6 +3271,14 @@ namespace IiqWorksToolbox
 
         private void SwitchSimVersion(string version)
         {
+            if (configurationWorkbenchBusy)
+            {
+                SelectHeaderSimVersion(service.Paths.SimVersion);
+                SetOperationStatus(
+                    "资源操作正在进行，完成后才能切换 Sim 版本。",
+                    false);
+                return;
+            }
             if (string.IsNullOrWhiteSpace(version) ||
                 string.Equals(
                     version,
@@ -2007,6 +3337,7 @@ namespace IiqWorksToolbox
 
                 repositoryLoaded = false;
                 repositoryRefreshQueued = false;
+                profileRefreshSequencer.Clear();
                 currentStatus = null;
                 profileGrid.Rows.Clear();
                 packageList.Items.Clear();
@@ -2024,12 +3355,15 @@ namespace IiqWorksToolbox
                     " · 许可证 · KOP 配置 · 软件包仓库";
                 SelectHeaderSimVersion(service.Paths.SimVersion);
                 repositoryPanel.PrepareForVersionSwitch();
+                configurationWorkbenchPanel.PrepareForVersionSwitch();
                 RebuildPathSettingsPanel();
 
                 RequestStatusRefresh(
                     "已在当前窗口切换到 Sim " +
                     service.Paths.SimVersion + "。",
-                    rightTabs.SelectedIndex == 1);
+                    object.ReferenceEquals(
+                        rightTabs.SelectedTab,
+                        repositoryTab));
             }
             catch (Exception ex)
             {
@@ -2154,6 +3488,291 @@ namespace IiqWorksToolbox
             }
         }
 
+        private async Task StopVisualComponentsEngineAsync()
+        {
+            if (visualComponentsStopRunning)
+            {
+                return;
+            }
+
+            string authorizationPath = null;
+            string refreshMessage = null;
+            bool? refreshMessageSuccess = null;
+            visualComponentsStopRunning = true;
+            stopVisualComponentsButton.Visible = true;
+            stopVisualComponentsButton.Enabled = false;
+            stopVisualComponentsButton.Text = "正在检查……";
+            try
+            {
+                var targets = await Task.Run(
+                    () => service.GetVisualComponentsEngineProcesses());
+                if (IsDisposed || Disposing)
+                {
+                    return;
+                }
+                if (targets.Count == 0)
+                {
+                    SetOperationStatus(
+                        "没有发现仍在运行、可安全结束的 VC Engine；已终止的 0 线程残留不会重复执行结束。",
+                        true);
+                    return;
+                }
+
+                IList<VisualComponentsEngineProcessInfo> selectedTargets =
+                    targets;
+                if (targets.Count > 1)
+                {
+                    using (var selection =
+                        new VisualComponentsProcessSelectionDialog(targets))
+                    {
+                        if (selection.ShowDialog(this) != DialogResult.OK)
+                        {
+                            SetOperationStatus(
+                                "已取消选择，没有结束 VC 后台进程。",
+                                true);
+                            return;
+                        }
+                        selectedTargets = selection.SelectedTargets;
+                    }
+                    if (selectedTargets.Count == 0)
+                    {
+                        SetOperationStatus(
+                            "没有选择要结束的 VC 后台进程。",
+                            true);
+                        return;
+                    }
+                }
+
+                var expectedSessionId = Process.GetCurrentProcess().SessionId;
+                var includesAnotherSession = selectedTargets.Any(item =>
+                    item.SessionId != expectedSessionId);
+                var targetLines = string.Join(
+                    Environment.NewLine,
+                    selectedTargets.Select(item =>
+                    {
+                        var session = item.SessionId == expectedSessionId
+                            ? "当前会话 " + item.SessionId
+                            : "其他会话 " + item.SessionId +
+                                "（可能仍在使用）";
+                        var memory = item.WorkingSetBytes > 0
+                            ? string.Format(
+                                "约 {0:0.0} MB",
+                                item.WorkingSetBytes / 1024D / 1024D)
+                            : "内存未知";
+                        return string.Format(
+                            "• VisualComponents.Engine · PID {0} · {1} · {2}",
+                            item.ProcessId,
+                            session,
+                            memory);
+                    }));
+                var confirmation = MessageBox.Show(
+                    this,
+                    "请仅在 VC 工程已经保存并正常关闭后使用。" +
+                    Environment.NewLine +
+                    "将尝试强制结束以下 VC Engine 实例；任何未保存状态都会永久丢失：" +
+                    Environment.NewLine + Environment.NewLine +
+                    targetLines + Environment.NewLine + Environment.NewLine +
+                    (includesAnotherSession
+                        ? "其中包含其他 Windows 会话中的实例，可能仍在使用；请确认对应会话已不再使用 VC。" +
+                            Environment.NewLine
+                        : string.Empty) +
+                    "结束前会再次核对 Windows 用户、精确名称、安装路径和启动时间；任一不匹配都会拒绝。" +
+                    Environment.NewLine +
+                    "确定要继续吗？",
+                    "确认结束 VC 后台进程",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (confirmation != DialogResult.Yes)
+                {
+                    SetOperationStatus(
+                        "已取消结束 VC 后台进程，没有执行任何操作。",
+                        true);
+                    return;
+                }
+
+                var targetSpecification = VisualComponentsProcessControl
+                    .SerializeTargetSpecification(selectedTargets);
+                stopVisualComponentsButton.Text = "正在结束……";
+                SetOperationProgressStatus("正在结束 VC 后台进程……");
+
+                if (selectedTargets.Count == 1)
+                {
+                    var localStop = await Task.Run(() => service
+                        .ForceStopVisualComponentsEngineProcesses(
+                            selectedTargets,
+                            expectedSessionId));
+                    if (IsDisposed || Disposing)
+                    {
+                        return;
+                    }
+                    var localResult = localStop.ToOperationResult();
+                    if (localResult.Success)
+                    {
+                        ToolboxAuditLog.Record(
+                            "process",
+                            "force-stop-vc-engine",
+                            localResult,
+                            null);
+                        refreshMessage =
+                            "已复查：所选 VC Engine 实例已结束。";
+                        refreshMessageSuccess = true;
+                        SetOperationStatus(localResult.Message, true);
+                        return;
+                    }
+                }
+
+                SetOperationProgressStatus(
+                    "需要管理员权限，正在请求 Windows 确认……");
+                authorizationPath = VisualComponentsEngineStopAuthorization
+                    .Create(
+                        targetSpecification,
+                        expectedSessionId,
+                        service.Paths.SimInstallRoot);
+                var startInfo = Program
+                    .CreateElevatedVisualComponentsStopStartInfo(
+                        service.Paths,
+                        selectedTargets,
+                        expectedSessionId,
+                        authorizationPath);
+                var exitCode = await Task.Run(delegate
+                {
+                    using (var elevatedProcess = Process.Start(startInfo))
+                    {
+                        if (elevatedProcess == null)
+                        {
+                            return -1;
+                        }
+                        if (!elevatedProcess.WaitForExit(90000))
+                        {
+                            return -2;
+                        }
+                        return elevatedProcess.ExitCode;
+                    }
+                });
+                if (IsDisposed || Disposing)
+                {
+                    return;
+                }
+                if (exitCode == 0)
+                {
+                    refreshMessage =
+                        "已复查：所选 VC Engine 实例已结束。";
+                    refreshMessageSuccess = true;
+                    SetOperationProgressStatus(
+                        "结束请求已完成，正在复查状态……");
+                }
+                else
+                {
+                    refreshMessage =
+                        GetVisualComponentsStopFailureMessage(exitCode);
+                    refreshMessageSuccess = false;
+                    SetOperationStatus(refreshMessage, false);
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    refreshMessage = ex.NativeErrorCode == 1223
+                        ? "已取消管理员确认，没有结束 VC 后台进程。"
+                        : "无法启动管理员进程，VC 后台进程保持不变。";
+                    refreshMessageSuccess = false;
+                    SetOperationStatus(refreshMessage, false);
+                }
+            }
+            catch (Exception)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    refreshMessage =
+                        "结束 VC 后台进程时发生错误，未确认结束的实例保持不变。";
+                    refreshMessageSuccess = false;
+                    SetOperationStatus(refreshMessage, false);
+                }
+            }
+            finally
+            {
+                VisualComponentsEngineStopAuthorization.TryDelete(
+                    authorizationPath);
+                visualComponentsStopRunning = false;
+                if (!IsDisposed && !Disposing)
+                {
+                    stopVisualComponentsButton.Text = "结束 VC 后台进程";
+                    stopVisualComponentsButton.Enabled = false;
+                    RefreshStatus(
+                        refreshMessage,
+                        refreshMessageSuccess);
+                }
+            }
+        }
+
+        private static string GetVisualComponentsStopFailureMessage(
+            int exitCode)
+        {
+            switch (exitCode)
+            {
+                case 8:
+                    return "未全部完成：一次性管理员授权无效或已过期，未访问目标进程。";
+                case 2:
+                    return "未全部完成：Windows 结束请求失败或等待退出超时，正在复查剩余进程。";
+                case 21:
+                    return "未全部完成：至少一个 Engine 不属于已安装的 iiQWorks.Sim、KUKA.Sim 或 Visual Components 官方目录。";
+                case 22:
+                    return "未全部完成：至少一个 Engine 的安装路径无法读取，安全校验保持拒绝。";
+                case 23:
+                    return "未全部完成：至少一个 Engine 的 Windows 用户无法确认，安全校验保持拒绝。";
+                case 24:
+                    return "未全部完成：至少一个进程的名称、会话或启动时间已经变化，未对可能复用的进程执行结束。";
+                case 25:
+                    return "未全部完成：调用会话、目标参数或官方安装目录校验失败。";
+                case 26:
+                    return "未全部完成：Windows 无法读取至少一个目标的进程状态，安全校验保持拒绝。";
+                case -2:
+                    return "未全部完成：管理员进程等待超时，正在复查剩余进程。";
+                case -1:
+                    return "未全部完成：无法启动管理员进程，目标保持不变。";
+                default:
+                    return "结束请求未完全成功，正在复查剩余进程；安全校验未通过的目标保持不变。";
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (configurationWorkbenchBusy &&
+                e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                MessageBox.Show(
+                    this,
+                    "资源操作正在进行，请等待下载、入库或配置写入完成后再关闭工具箱。",
+                    "操作尚未完成",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+            if (visualComponentsStopRunning &&
+                e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                MessageBox.Show(
+                    this,
+                    "VC 进程结束操作正在进行，请等待状态复查完成后再关闭工具箱。",
+                    "操作尚未完成",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            base.OnFormClosing(e);
+        }
+
+        private void SetOperationProgressStatus(string message)
+        {
+            operationStatusLabel.Text = message;
+            operationStatusLabel.ForeColor = WarningColor;
+        }
+
         private void SetOperationStatus(string message, bool success)
         {
             operationStatusLabel.Text = message;
@@ -2167,25 +3786,12 @@ namespace IiqWorksToolbox
 
         private static Panel CreateCard()
         {
-            var card = new Panel
+            return new Panel
             {
                 Dock = DockStyle.Fill,
                 BackColor = CardColor,
                 BorderStyle = BorderStyle.None,
             };
-            card.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (var border = new Pen(OutlineColor))
-                {
-                    e.Graphics.DrawRectangle(
-                        border,
-                        0,
-                        0,
-                        Math.Max(0, card.ClientSize.Width - 1),
-                        Math.Max(0, card.ClientSize.Height - 1));
-                }
-            };
-            return card;
         }
 
         private static void AddCardHeader(
@@ -2238,18 +3844,7 @@ namespace IiqWorksToolbox
 
         private static Button CreateButton(string text, bool primary)
         {
-            var button = new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand,
-                Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold),
-                BackColor = primary ? AccentColor : Color.FromArgb(38, 40, 44),
-                ForeColor = primary ? Color.White : TextColor,
-            };
-            button.FlatAppearance.BorderSize = primary ? 0 : 1;
-            button.FlatAppearance.BorderColor = BorderColor;
-            return button;
+            return ToolboxTheme.CreateButton(text, primary);
         }
 
         private static Icon LoadApplicationIcon()

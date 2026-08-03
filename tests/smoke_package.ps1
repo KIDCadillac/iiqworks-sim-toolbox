@@ -87,6 +87,33 @@ function Test-SameFileContent {
     return $firstHash -eq $secondHash
 }
 
+function Get-ShortcutTargetPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object] $Shell,
+        [Parameter(Mandatory = $true)]
+        [string] $ShortcutPath,
+        [Parameter(Mandatory = $true)]
+        [string] $ScratchDirectory
+    )
+
+    $temporaryShortcut = Join-Path $ScratchDirectory (
+        'shortcut-check-' +
+        [Guid]::NewGuid().ToString('N') +
+        '.lnk'
+    )
+    try {
+        Copy-Item -LiteralPath $ShortcutPath `
+            -Destination $temporaryShortcut `
+            -Force
+        return $Shell.CreateShortcut($temporaryShortcut).TargetPath
+    } finally {
+        if (Test-Path -LiteralPath $temporaryShortcut -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryShortcut -Force
+        }
+    }
+}
+
 try {
     $packageExecutable = Get-Item -LiteralPath (
         Join-Path $resolvedPackageRoot 'IiqWorksToolbox.exe'
@@ -143,20 +170,22 @@ try {
     }
 
     $shell = New-Object -ComObject WScript.Shell
-    $mainShortcut = $shell.CreateShortcut(
-        (Join-Path $desktopRoot $mainShortcutName)
-    )
-    $automationShortcut = $shell.CreateShortcut(
-        (Join-Path $desktopRoot $automationShortcutName)
-    )
+    $mainShortcutTarget = Get-ShortcutTargetPath `
+        -Shell $shell `
+        -ShortcutPath (Join-Path $desktopRoot $mainShortcutName) `
+        -ScratchDirectory $scratchRoot
+    $automationShortcutTarget = Get-ShortcutTargetPath `
+        -Shell $shell `
+        -ShortcutPath (Join-Path $desktopRoot $automationShortcutName) `
+        -ScratchDirectory $scratchRoot
     if (-not (Test-SameFileContent `
-        -FirstPath $mainShortcut.TargetPath `
+        -FirstPath $mainShortcutTarget `
         -SecondPath $executable.FullName
     )) {
         throw 'Main shortcut target does not match the installed executable.'
     }
     if (-not (Test-SameFileContent `
-        -FirstPath $automationShortcut.TargetPath `
+        -FirstPath $automationShortcutTarget `
         -SecondPath (Join-Path $installRoot 'LicenseAutomation.cmd')
     )) {
         throw 'License automation shortcut target is incorrect.'

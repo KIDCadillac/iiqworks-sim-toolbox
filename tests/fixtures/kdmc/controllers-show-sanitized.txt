@@ -1,0 +1,26 @@
+Instances
+┌──────────────────┬──────────────┬──────────────────┬──────────┬────┐
+│ Name             │ Container    │ Identifier       │ State    │ IP │
+├──────────────────┼──────────────┼──────────────────┼──────────┼────┤
+│ 焊装线           │ VRC-CONT-    │ BBBBBBBB-BBBB-B  │ Running  │ -  │
+│ 一号机器人       │ B            │ BBB-BBBB-BBBBBB  │          │    │
+│                  │              │ BBBBBB           │          │    │
+│ Robot β          │ VRC-A        │ aaaaaaaa-aaaa-a  │ Stopped  │ -  │
+│                  │              │ aaa-aaaa-aaaaaa  │          │    │
+│                  │              │ aaaaaa           │          │    │
+│ 无状态实例       │ VRC-C        │ cccccccc-cccc-c  │          │ -  │
+│                  │              │ ccc-cccc-cccccc  │          │    │
+│                  │              │ cccccc           │          │    │
+│ Duplicate ignored│ VRC-DUP      │ bbbbbbbb-bbbb-b  │ Running  │ -  │
+│                  │              │ bbb-bbbb-bbbbbb  │          │    │
+│                  │              │ bbbbbb           │          │    │
+└──────────────────┴──────────────┴──────────────────┴──────────┴────┘
+
+4 records reported
+
+Container details
+┌────────────┬────────────┐
+│ Location   │ Version    │
+├────────────┼────────────┤
+│ synthetic  │ 0.0-test   │
+└────────────┴────────────┘

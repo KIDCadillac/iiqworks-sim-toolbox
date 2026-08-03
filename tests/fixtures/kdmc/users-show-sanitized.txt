@@ -1,0 +1,8 @@
+### USERS ###
+USER: synthetic_beta
+USER: Operator@example.invalid
+USER: SYNTHETIC_ALPHA
+USER: Synthetic_Beta
+USER: operator@EXAMPLE.INVALID
+USER: 维护工程师甲
+USER: <unknown>

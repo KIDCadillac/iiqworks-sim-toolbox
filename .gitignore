@@ -3,6 +3,7 @@ src/**/bin/
 src/**/obj/
 dist/
 .smoke/
+artifacts/
 
 # Local IDE and test state
 .vs/

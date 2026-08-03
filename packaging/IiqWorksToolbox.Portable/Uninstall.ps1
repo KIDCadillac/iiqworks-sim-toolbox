@@ -32,9 +32,34 @@ if ($installRoot -ne $expectedRoot -or (
     throw 'Resolved uninstall directory failed the safety check.'
 }
 
+$installRootPrefix = $installRoot.TrimEnd(
+    [IO.Path]::DirectorySeparatorChar,
+    [IO.Path]::AltDirectorySeparatorChar
+) + [IO.Path]::DirectorySeparatorChar
 $processes = Get-Process -ErrorAction SilentlyContinue |
     Where-Object {
-        $_.ProcessName -like 'IiqWorksToolbox*'
+        if ($_.ProcessName -notlike 'IiqWorksToolbox*') {
+            return $false
+        }
+
+        $processPath = $null
+        try {
+            $processPath = $_.Path
+        } catch {
+        }
+
+        if ([string]::IsNullOrWhiteSpace($processPath)) {
+            # A normal uninstall remains fail-closed when the process path
+            # cannot be inspected. An explicitly isolated install root may
+            # coexist with the user's separately installed toolbox.
+            return [string]::IsNullOrWhiteSpace($InstallRootOverride)
+        }
+
+        $resolvedProcessPath = [IO.Path]::GetFullPath($processPath)
+        return $resolvedProcessPath.StartsWith(
+            $installRootPrefix,
+            [StringComparison]::OrdinalIgnoreCase
+        )
     }
 if ($processes) {
     throw 'Close IiqWorksToolbox before uninstalling.'

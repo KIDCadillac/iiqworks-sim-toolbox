@@ -13,6 +13,51 @@ namespace IiqWorksToolbox
         private readonly Color mutedColor;
         private readonly Color accentColor;
         private int hoverIndex = -1;
+        private bool headersVisible = true;
+        private TabAppearance visibleAppearance;
+        private Size visibleItemSize;
+        private Point visiblePadding;
+
+        internal bool HeadersVisible
+        {
+            get { return headersVisible; }
+            set
+            {
+                if (headersVisible == value)
+                {
+                    return;
+                }
+
+                headersVisible = value;
+                if (!headersVisible)
+                {
+                    visibleAppearance = Appearance;
+                    visibleItemSize = ItemSize;
+                    visiblePadding = Padding;
+                    Appearance = TabAppearance.FlatButtons;
+                    ItemSize = new Size(0, 1);
+                    Padding = Point.Empty;
+                }
+                else
+                {
+                    Appearance = visibleAppearance;
+                    ItemSize = visibleItemSize;
+                    Padding = visiblePadding;
+                }
+                Invalidate();
+                PerformLayout();
+            }
+        }
+
+        public override Rectangle DisplayRectangle
+        {
+            get
+            {
+                return headersVisible
+                    ? base.DisplayRectangle
+                    : new Rectangle(0, 0, Width, Height);
+            }
+        }
 
         internal DarkTabControl(
             Color backgroundColor,
@@ -43,6 +88,11 @@ namespace IiqWorksToolbox
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (!headersVisible)
+            {
+                return;
+            }
+
             var nextHover = -1;
             for (var index = 0; index < TabCount; index++)
             {
@@ -75,6 +125,10 @@ namespace IiqWorksToolbox
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(backgroundColor);
+            if (!headersVisible)
+            {
+                return;
+            }
 
             using (var separator = new Pen(Color.FromArgb(49, 62, 76)))
             {

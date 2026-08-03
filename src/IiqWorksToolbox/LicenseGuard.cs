@@ -52,17 +52,21 @@ namespace IiqWorksToolbox
             }
         }
 
-        internal static void ShowWorkspaceNotice(IWin32Window owner)
+        internal static bool ShowWorkspaceNotice(IWin32Window owner)
         {
             using (var notice = new LicenseWorkspaceNoticeDialog())
             {
-                notice.ShowDialog(owner);
+                var accepted = notice.ShowDialog(owner) == DialogResult.OK;
+                ToolboxAuditLog.Write(
+                    "license",
+                    "workspace-notice",
+                    accepted,
+                    accepted
+                        ? "已阅读许可证管理提示。"
+                        : "用户取消进入许可证管理。"
+                );
+                return accepted;
             }
-            ToolboxAuditLog.Write(
-                "license",
-                "open-license-management",
-                true,
-                "用户已查看许可证管理页面风险提示；未修改任何配置。");
         }
 
         internal static string CreateElevationAuthorization()
@@ -147,167 +151,108 @@ namespace IiqWorksToolbox
 
     internal sealed class LicenseWorkspaceNoticeDialog : Form
     {
+        private readonly Button confirm;
+        private readonly Timer countdownTimer;
+        private int remainingSeconds;
+
         internal LicenseWorkspaceNoticeDialog()
         {
+            remainingSeconds = 5;
             Text = "许可证管理提示";
             StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(570, 330);
-            BackColor = Color.FromArgb(15, 20, 27);
-            ForeColor = Color.FromArgb(232, 239, 246);
+            ClientSize = new Size(650, 410);
+            BackColor = ToolboxTheme.Card;
+            ForeColor = ToolboxTheme.Text;
             Font = new Font("Microsoft YaHei UI", 9F);
+
+            var titleBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 46,
+                BackColor = ToolboxTheme.Surface,
+            };
+            Controls.Add(titleBar);
+            titleBar.BringToFront();
 
             var title = new Label
             {
                 Text = "进入许可证管理",
-                Location = new Point(24, 20),
+                Location = new Point(18, 12),
                 AutoSize = true,
                 Font = new Font(
                     "Microsoft YaHei UI",
-                    12F,
+                    10.5F,
+                    FontStyle.Bold),
+                ForeColor = ToolboxTheme.Text,
+            };
+            titleBar.Controls.Add(title);
+
+            var close = new Button
+            {
+                Text = "×",
+                Dock = DockStyle.Right,
+                Width = 46,
+                Font = new Font("Segoe UI", 13F),
+                DialogResult = DialogResult.Cancel,
+            };
+            ToolboxTheme.ApplyIconButton(close);
+            titleBar.Controls.Add(close);
+            CancelButton = close;
+
+            var heading = new Label
+            {
+                Text = "请先确认你了解许可证操作的影响",
+                Location = new Point(26, 70),
+                AutoSize = true,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    13F,
                     FontStyle.Bold),
                 ForeColor = Color.FromArgb(245, 190, 67),
             };
-            Controls.Add(title);
+            Controls.Add(heading);
+            heading.BringToFront();
 
             var hint = new Label
             {
-                Text =
-                    "状态查看与刷新是只读操作；任何重要修改都会再次要求风险确认和管理员口令。",
-                Location = new Point(24, 55),
-                Size = new Size(522, 42),
-                ForeColor = Color.FromArgb(143, 158, 174),
+                Text = "状态查看和刷新是只读操作；真正修改时仍会再次要求风险确认和管理员口令。",
+                Location = new Point(27, 105),
+                Size = new Size(592, 38),
+                ForeColor = ToolboxTheme.Muted,
             };
             Controls.Add(hint);
+            hint.BringToFront();
 
             var warning = new TextBox
             {
-                Location = new Point(24, 101),
-                Size = new Size(522, 158),
+                Location = new Point(27, 148),
+                Size = new Size(596, 172),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(17, 22, 29),
-                ForeColor = Color.FromArgb(232, 239, 246),
+                BackColor = ToolboxTheme.Surface,
+                ForeColor = ToolboxTheme.Text,
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Microsoft YaHei UI", 9F),
                 Text =
                     "• 可以安全查看当前授权模式、产品密钥脱敏信息和借用状态。\r\n\r\n" +
-                    "• 切换模式、激活/停用、借用/归还、缓存导入或重置属于高风险修改；" +
-                    "执行前会强制等待 5 秒并验证小写口令。\r\n\r\n" +
-                    "• 随意反复激活、删除或切换，可能导致 iiQWorks.Sim 无法启动、" +
-                    "许可证无法归还，或需要许可证管理员人工修复。\r\n\r\n" +
-                    "• 工具会记录操作结果，但不会把产品密钥或口令写入日志。",
+                    "• 切换模式、激活或停用、借用或归还、缓存导入和重置都属于高风险操作。\r\n\r\n" +
+                    "• 随意反复激活、删除或切换，可能导致 iiQWorks.Sim 无法启动、许可证无法归还，" +
+                    "或需要许可证管理员人工修复。\r\n\r\n" +
+                    "• 工具箱会记录操作结果，但不会把产品密钥、口令或完整本机路径写入日志。",
             };
             Controls.Add(warning);
+            warning.BringToFront();
 
-            var confirm = new Button
-            {
-                Text = "我知道了",
-                Location = new Point(436, 278),
-                Size = new Size(110, 34),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(234, 105, 34),
-                ForeColor = Color.White,
-                DialogResult = DialogResult.OK,
-                FlatAppearance =
-                {
-                    BorderSize = 0,
-                },
-            };
-            Controls.Add(confirm);
-            AcceptButton = confirm;
-            CancelButton = confirm;
-        }
-    }
-
-    internal sealed class LicenseRiskWarningDialog : Form
-    {
-        private readonly Button confirm;
-        private readonly CheckBox acknowledgement;
-        private readonly Timer countdownTimer;
-        private int remainingSeconds;
-
-        internal LicenseRiskWarningDialog(string action)
-        {
-            remainingSeconds = 5;
-            Text = "许可证高风险操作警示";
-            StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            ShowInTaskbar = false;
-            ClientSize = new Size(570, 374);
-            BackColor = Color.FromArgb(15, 20, 27);
-            ForeColor = Color.FromArgb(232, 239, 246);
-            Font = new Font("Microsoft YaHei UI", 9F);
-
-            var title = new Label
-            {
-                Text = "请先阅读：这是高风险许可证操作",
-                Location = new Point(24, 20),
-                AutoSize = true,
-                Font = new Font(
-                    "Microsoft YaHei UI",
-                    12F,
-                    FontStyle.Bold),
-                ForeColor = Color.FromArgb(245, 190, 67),
-            };
-            Controls.Add(title);
-
-            var actionLabel = new Label
-            {
-                Text = "即将执行：" + (action ?? "许可证变更"),
-                Location = new Point(24, 56),
-                AutoSize = true,
-                Font = new Font(
-                    "Microsoft YaHei UI",
-                    9.5F,
-                    FontStyle.Bold),
-                ForeColor = Color.FromArgb(234, 105, 34),
-            };
-            Controls.Add(actionLabel);
-
-            var warning = new TextBox
-            {
-                Location = new Point(24, 88),
-                Size = new Size(522, 182),
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(17, 22, 29),
-                ForeColor = Color.FromArgb(232, 239, 246),
-                BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Microsoft YaHei UI", 9F),
-                Text =
-                    "• 随意切换模式、删除文件或反复激活，可能导致 iiQWorks.Sim 无法启动。\r\n\r\n" +
-                    "• 错误停用、借用或归还许可证，可能造成许可证席位无法归还、其他电脑无法使用，" +
-                    "甚至需要许可证管理员人工修复。\r\n\r\n" +
-                    "• 操作前必须关闭 iiQWorks.Sim/Engine，确认当前授权类型和备份位置；" +
-                    "只执行你理解且被授权的操作。\r\n\r\n" +
-                    "• 缓存维护只允许处理界面缓存；AppLicense 实际许可证和 Cockpit 登录数据严禁删除。",
-            };
-            Controls.Add(warning);
-
-            acknowledgement = new CheckBox
-            {
-                Text = "我已看完并理解上述风险，确认不是随便试按。",
-                Location = new Point(24, 286),
-                AutoSize = true,
-                ForeColor = Color.FromArgb(232, 239, 246),
-            };
-            acknowledgement.CheckedChanged += delegate
-            {
-                UpdateConfirmState();
-            };
-            Controls.Add(acknowledgement);
-
-            confirm = NewButton("请阅读（5 秒）", true);
-            confirm.Location = new Point(330, 326);
-            confirm.Size = new Size(126, 34);
+            confirm = ToolboxTheme.CreateButton(string.Empty, false);
+            confirm.Size = new Size(180, 40);
+            confirm.Location = new Point(
+                (ClientSize.Width - confirm.Width) / 2,
+                348);
             confirm.Enabled = false;
             confirm.Click += delegate
             {
@@ -315,18 +260,10 @@ namespace IiqWorksToolbox
                 Close();
             };
             Controls.Add(confirm);
+            confirm.BringToFront();
+            AcceptButton = confirm;
 
-            var cancel = NewButton("取消", false);
-            cancel.Location = new Point(466, 326);
-            cancel.Size = new Size(80, 34);
-            cancel.DialogResult = DialogResult.Cancel;
-            Controls.Add(cancel);
-            CancelButton = cancel;
-
-            countdownTimer = new Timer
-            {
-                Interval = 1000,
-            };
+            countdownTimer = new Timer { Interval = 1000 };
             countdownTimer.Tick += delegate
             {
                 remainingSeconds--;
@@ -337,6 +274,8 @@ namespace IiqWorksToolbox
                 }
                 UpdateConfirmState();
             };
+            UpdateConfirmState();
+
         }
 
         protected override void OnShown(EventArgs e)
@@ -356,31 +295,210 @@ namespace IiqWorksToolbox
 
         private void UpdateConfirmState()
         {
-            confirm.Enabled =
+            var ready = remainingSeconds == 0;
+            confirm.Enabled = ready;
+            confirm.Text = ready
+                ? "我已了解，进入许可证管理"
+                : "请阅读（" + remainingSeconds + " 秒）";
+            confirm.UseVisualStyleBackColor = false;
+            confirm.BackColor = ready
+                ? ToolboxTheme.Accent
+                : ToolboxTheme.DisabledButton;
+            confirm.ForeColor = ready
+                ? Color.White
+                : ToolboxTheme.Muted;
+            confirm.FlatAppearance.BorderSize = 0;
+        }
+    }
+
+    internal sealed class LicenseRiskWarningDialog : Form
+    {
+        private readonly Button confirm;
+        private readonly CheckBox acknowledgement;
+        private readonly Timer countdownTimer;
+        private int remainingSeconds;
+
+        internal LicenseRiskWarningDialog(string action)
+        {
+            remainingSeconds = 5;
+            Text = "许可证高风险操作警示";
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.None;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            ClientSize = new Size(590, 425);
+            BackColor = ToolboxTheme.Window;
+            ForeColor = ToolboxTheme.Text;
+            Font = new Font("Microsoft YaHei UI", 9F);
+
+            var titleBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                BackColor = ToolboxTheme.Surface,
+            };
+            Controls.Add(titleBar);
+
+            var dialogTitle = new Label
+            {
+                Text = "许可证高风险操作警示",
+                Location = new Point(16, 11),
+                AutoSize = true,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    9.5F,
+                    FontStyle.Bold),
+                ForeColor = ToolboxTheme.Text,
+            };
+            titleBar.Controls.Add(dialogTitle);
+
+            var close = new Button
+            {
+                Text = "×",
+                Dock = DockStyle.Right,
+                Width = 42,
+                Font = new Font("Segoe UI", 13F),
+                DialogResult = DialogResult.Cancel,
+            };
+            ToolboxTheme.ApplyIconButton(close);
+            titleBar.Controls.Add(close);
+
+            var heading = new Label
+            {
+                Text = "请先阅读：这是高风险许可证操作",
+                Location = new Point(24, 62),
+                AutoSize = true,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    12F,
+                    FontStyle.Bold),
+                ForeColor = Color.FromArgb(245, 190, 67),
+            };
+            Controls.Add(heading);
+
+            var actionLabel = new Label
+            {
+                Text = "即将执行：" + (action ?? "许可证变更"),
+                Location = new Point(24, 96),
+                AutoSize = true,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    9.5F,
+                    FontStyle.Bold),
+                ForeColor = ToolboxTheme.Accent,
+            };
+            Controls.Add(actionLabel);
+
+            var warning = new TextBox
+            {
+                Location = new Point(24, 126),
+                Size = new Size(542, 190),
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = ToolboxTheme.Surface,
+                ForeColor = ToolboxTheme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Microsoft YaHei UI", 9F),
+                Text =
+                    "• 随意切换模式、删除文件或反复激活，可能导致 iiQWorks.Sim 无法启动。\r\n\r\n" +
+                    "• 错误停用、借用或归还许可证，可能造成许可证席位无法归还、其他电脑无法使用，" +
+                    "甚至需要许可证管理员人工修复。\r\n\r\n" +
+                    "• 操作前必须关闭 iiQWorks.Sim/Engine，确认当前授权类型和备份位置；" +
+                    "只执行你理解且被授权的操作。\r\n\r\n" +
+                    "• 缓存维护只允许处理界面缓存；AppLicense 实际许可证和 Cockpit 登录数据严禁删除。",
+            };
+            Controls.Add(warning);
+
+            acknowledgement = new CheckBox
+            {
+                Text = "我已看完并理解上述风险，确认不是随便试按。",
+                Location = new Point(24, 330),
+                AutoSize = true,
+                ForeColor = ToolboxTheme.Text,
+            };
+            acknowledgement.CheckedChanged += delegate
+            {
+                UpdateConfirmState();
+            };
+            Controls.Add(acknowledgement);
+
+            confirm = NewButton(string.Empty, false);
+            confirm.Location = new Point(340, 375);
+            confirm.Size = new Size(136, 34);
+            confirm.Enabled = false;
+            confirm.Click += delegate
+            {
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            Controls.Add(confirm);
+            AcceptButton = confirm;
+
+            var cancel = NewButton("取消", false);
+            cancel.Location = new Point(486, 375);
+            cancel.Size = new Size(80, 34);
+            cancel.DialogResult = DialogResult.Cancel;
+            Controls.Add(cancel);
+            CancelButton = cancel;
+            titleBar.BringToFront();
+
+            countdownTimer = new Timer
+            {
+                Interval = 1000,
+            };
+            countdownTimer.Tick += delegate
+            {
+                remainingSeconds--;
+                if (remainingSeconds <= 0)
+                {
+                    remainingSeconds = 0;
+                    countdownTimer.Stop();
+                }
+                UpdateConfirmState();
+            };
+            UpdateConfirmState();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            countdownTimer.Start();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                countdownTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        private void UpdateConfirmState()
+        {
+            var ready =
                 remainingSeconds == 0 && acknowledgement.Checked;
+            confirm.Enabled = ready;
             confirm.Text = remainingSeconds > 0
-                ? "请阅读（" + remainingSeconds + " 秒）"
+                ? "确认（" + remainingSeconds + "）"
                 : acknowledgement.Checked
                     ? "确认并继续"
                     : "请勾选确认";
+            confirm.UseVisualStyleBackColor = false;
+            confirm.BackColor = ready
+                ? ToolboxTheme.Accent
+                : ToolboxTheme.DisabledButton;
+            confirm.ForeColor = ready
+                ? Color.White
+                : ToolboxTheme.Muted;
+            confirm.FlatAppearance.BorderSize = 0;
         }
 
         private static Button NewButton(string text, bool accent)
         {
-            return new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = accent
-                    ? Color.FromArgb(234, 105, 34)
-                    : Color.FromArgb(38, 40, 44),
-                ForeColor = Color.White,
-                FlatAppearance =
-                {
-                    BorderSize = accent ? 0 : 1,
-                    BorderColor = Color.FromArgb(49, 62, 76),
-                },
-            };
+            return ToolboxTheme.CreateButton(text, accent);
         }
     }
 
@@ -392,40 +510,72 @@ namespace IiqWorksToolbox
         {
             Text = "许可证操作确认";
             StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(430, 194);
-            BackColor = Color.FromArgb(15, 20, 27);
-            ForeColor = Color.FromArgb(232, 239, 246);
+            ClientSize = new Size(450, 245);
+            BackColor = ToolboxTheme.Window;
+            ForeColor = ToolboxTheme.Text;
             Font = new Font("Microsoft YaHei UI", 9F);
 
-            var title = new Label
+            var titleBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                BackColor = ToolboxTheme.Surface,
+            };
+            Controls.Add(titleBar);
+
+            var dialogTitle = new Label
+            {
+                Text = "许可证操作确认",
+                Location = new Point(16, 11),
+                AutoSize = true,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    9.5F,
+                    FontStyle.Bold),
+                ForeColor = ToolboxTheme.Text,
+            };
+            titleBar.Controls.Add(dialogTitle);
+
+            var close = new Button
+            {
+                Text = "×",
+                Dock = DockStyle.Right,
+                Width = 42,
+                Font = new Font("Segoe UI", 13F),
+                DialogResult = DialogResult.Cancel,
+            };
+            ToolboxTheme.ApplyIconButton(close);
+            titleBar.Controls.Add(close);
+
+            var heading = new Label
             {
                 Text = "受保护的许可证操作",
-                Location = new Point(24, 20),
+                Location = new Point(24, 62),
                 AutoSize = true,
                 Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(234, 105, 34),
+                ForeColor = ToolboxTheme.Accent,
             };
-            Controls.Add(title);
+            Controls.Add(heading);
 
             var hint = new Label
             {
                 Text = (action ?? "许可证变更") +
                     "\r\n请输入管理员口令；口令不会保存到文件或日志。",
-                Location = new Point(24, 52),
+                Location = new Point(24, 94),
                 Size = new Size(380, 42),
-                ForeColor = Color.FromArgb(143, 158, 174),
+                ForeColor = ToolboxTheme.Muted,
             };
             Controls.Add(hint);
 
             password = new TextBox
             {
-                Location = new Point(24, 103),
-                Size = new Size(380, 28),
-                BackColor = Color.FromArgb(17, 22, 29),
+                Location = new Point(24, 145),
+                Size = new Size(402, 28),
+                BackColor = ToolboxTheme.Surface,
                 ForeColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle,
                 UseSystemPasswordChar = true,
@@ -434,7 +584,7 @@ namespace IiqWorksToolbox
             Controls.Add(password);
 
             var confirm = NewButton("确认", true);
-            confirm.Location = new Point(224, 146);
+            confirm.Location = new Point(246, 195);
             confirm.Click += delegate
             {
                 if (!LicenseOperationGuard.IsAuthorizedPassword(password.Text))
@@ -455,12 +605,13 @@ namespace IiqWorksToolbox
             Controls.Add(confirm);
 
             var cancel = NewButton("取消", false);
-            cancel.Location = new Point(314, 146);
+            cancel.Location = new Point(346, 195);
             cancel.DialogResult = DialogResult.Cancel;
             Controls.Add(cancel);
 
             AcceptButton = confirm;
             CancelButton = cancel;
+            titleBar.BringToFront();
         }
 
         protected override void OnShown(EventArgs e)
@@ -471,21 +622,9 @@ namespace IiqWorksToolbox
 
         private static Button NewButton(string text, bool accent)
         {
-            return new Button
-            {
-                Text = text,
-                Size = new Size(80, 32),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = accent
-                    ? Color.FromArgb(234, 105, 34)
-                    : Color.FromArgb(38, 40, 44),
-                ForeColor = Color.White,
-                FlatAppearance =
-                {
-                    BorderSize = accent ? 0 : 1,
-                    BorderColor = Color.FromArgb(49, 62, 76),
-                },
-            };
+            var button = ToolboxTheme.CreateButton(text, accent);
+            button.Size = new Size(80, 32);
+            return button;
         }
     }
 

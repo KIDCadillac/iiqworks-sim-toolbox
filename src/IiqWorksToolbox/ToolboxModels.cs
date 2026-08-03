@@ -32,7 +32,10 @@ namespace IiqWorksToolbox
         internal string LauncherPath { get; private set; }
         internal string BackupRoot { get; private set; }
         internal string CockpitRestBase { get; private set; }
+        internal string CockpitInstallRoot { get; private set; }
+        internal string CockpitExecutablePath { get; private set; }
         internal string CockpitServicePath { get; private set; }
+        internal string CockpitProductVersion { get; private set; }
         internal string SimVersion { get; private set; }
         internal string SimInstallRoot { get; private set; }
         internal string CockpitConnectionPath { get; private set; }
@@ -91,6 +94,21 @@ namespace IiqWorksToolbox
         internal bool CockpitServiceFound
         {
             get { return File.Exists(CockpitServicePath); }
+        }
+
+        internal bool CockpitInstalled
+        {
+            get
+            {
+                return CockpitServiceFound &&
+                    !string.IsNullOrWhiteSpace(CockpitInstallRoot) &&
+                    Directory.Exists(CockpitInstallRoot);
+            }
+        }
+
+        internal bool CockpitFeatureAvailable
+        {
+            get { return CockpitInstalled; }
         }
 
         internal string ResolveCockpitRestBase()
@@ -338,6 +356,34 @@ namespace IiqWorksToolbox
                         cockpitInstallRoot,
                         "Service",
                         "Kuka.Cockpit.Service.exe");
+            if (!string.IsNullOrWhiteSpace(effectiveCockpitService))
+            {
+                var serviceDirectory = Path.GetDirectoryName(
+                    cockpitServicePath);
+                if (!string.IsNullOrWhiteSpace(serviceDirectory) &&
+                    string.Equals(
+                        Path.GetFileName(serviceDirectory),
+                        "Service",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    var derivedInstallRoot = Directory.GetParent(
+                        serviceDirectory);
+                    if (derivedInstallRoot != null)
+                    {
+                        cockpitInstallRoot = derivedInstallRoot.FullName;
+                    }
+                }
+            }
+            var cockpitExecutablePath = Path.Combine(
+                cockpitInstallRoot,
+                "Kuka.Cockpit.exe");
+            var cockpitFamilyVersion = ProductVersionFromDirectory(
+                cockpitInstallRoot,
+                "iiQWorks.Cockpit ");
+            var cockpitProductVersion = DetectProductVersion(
+                cockpitFamilyVersion,
+                cockpitExecutablePath,
+                cockpitServicePath);
 
             var repositoryRoot = string.IsNullOrWhiteSpace(
                     effectiveRepository)
@@ -399,7 +445,10 @@ namespace IiqWorksToolbox
                     : Path.Combine(simRoot, ".toolbox-backups"),
                 CockpitRestBase = cockpitBase,
                 CockpitRestBasePinned = cockpitBasePinned,
+                CockpitInstallRoot = cockpitInstallRoot,
+                CockpitExecutablePath = cockpitExecutablePath,
                 CockpitServicePath = cockpitServicePath,
+                CockpitProductVersion = cockpitProductVersion,
                 CockpitConnectionPath = cockpitConnection,
                 RepositoryRoot = repositoryRoot,
                 IsSandbox = isSandbox,
@@ -626,6 +675,41 @@ namespace IiqWorksToolbox
             }
 
             return match.Groups[1].Value;
+        }
+
+        private static string DetectProductVersion(
+            string familyVersion,
+            params string[] candidateFiles)
+        {
+            foreach (var candidate in candidateFiles ?? new string[0])
+            {
+                if (string.IsNullOrWhiteSpace(candidate) ||
+                    !File.Exists(candidate))
+                {
+                    continue;
+                }
+                try
+                {
+                    var metadata = FileVersionInfo.GetVersionInfo(candidate);
+                    var detected = ExactVersionForFamily(
+                        metadata.ProductVersion,
+                        familyVersion);
+                    if (string.IsNullOrWhiteSpace(detected))
+                    {
+                        detected = ExactVersionForFamily(
+                            metadata.FileVersion,
+                            familyVersion);
+                    }
+                    if (!string.IsNullOrWhiteSpace(detected))
+                    {
+                        return detected;
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return familyVersion;
         }
 
         private static Version ParseVersionOrZero(string value)
@@ -856,6 +940,7 @@ namespace IiqWorksToolbox
         internal string Identifier { get; set; }
         internal string VersionRange { get; set; }
         internal bool? IsSupported { get; set; }
+        internal bool? IgnoreDependencyInSimOptionManagement { get; set; }
 
         internal bool IsApplication
         {
@@ -1003,6 +1088,7 @@ namespace IiqWorksToolbox
             private set;
         }
         internal List<string> BlockingProcesses { get; private set; }
+        internal int VisualComponentsEngineProcessCount { get; set; }
         internal bool? CredentialLicensingEnabled { get; set; }
         internal string RepositoryError { get; set; }
         internal string Error { get; set; }

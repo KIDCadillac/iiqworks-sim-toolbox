@@ -1,0 +1,11 @@
+Instances
++------------------+--------------+------------------+----------+----+
+| Name             | Container    | Identifier       | State    | IP |
++------------------+--------------+------------------+----------+----+
+| ASCII Robot      | VRC-D        | dddddddd-dddd-d  | Running  | -  |
+|                  |              | ddd-dddd-dddddd  |          |    |
+|                  |              | dddddd           |          |    |
+|                  | VRC-E        | eeeeeeee-eeee-e  | Stopped  | -  |
+|                  |              | eee-eeee-eeeeee  |          |    |
+|                  |              | eeeeee           |          |    |
++------------------+--------------+------------------+----------+----+

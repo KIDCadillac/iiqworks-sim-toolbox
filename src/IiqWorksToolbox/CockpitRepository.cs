@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -55,6 +56,41 @@ namespace IiqWorksToolbox
         }
     }
 
+    internal sealed class CockpitDetailsCacheDocument
+    {
+        public string Format { get; set; }
+        public string SavedUtc { get; set; }
+        public CockpitDetailsCacheItem Item { get; set; }
+    }
+
+    internal sealed class CockpitDetailsCacheItem
+    {
+        public string Identifier { get; set; }
+        public string DisplayName { get; set; }
+        public string Version { get; set; }
+        public string Type { get; set; }
+        public string FileName { get; set; }
+        public string UploadedAt { get; set; }
+        public string[] Tags { get; set; }
+        public string[] Versions { get; set; }
+        public string Description { get; set; }
+        public string Author { get; set; }
+        public string ArticleNumber { get; set; }
+        public string DocumentationUrl { get; set; }
+        public string ReleaseNotes { get; set; }
+        public string ChecksumSha256 { get; set; }
+        public Dictionary<string, string> FileNamesByVersion { get; set; }
+        public List<CockpitDetailsCacheDependency> Dependencies { get; set; }
+    }
+
+    internal sealed class CockpitDetailsCacheDependency
+    {
+        public string Identifier { get; set; }
+        public string Type { get; set; }
+        public string VersionRange { get; set; }
+        public bool IsSupported { get; set; }
+    }
+
     internal sealed class CockpitDownloadedItem
     {
         internal string Identifier { get; set; }
@@ -101,16 +137,22 @@ namespace IiqWorksToolbox
         internal string Type { get; set; }
         internal string TargetFilePath { get; set; }
         internal string Sha256 { get; set; }
+        internal string EmbeddedName { get; set; }
         internal bool Success { get; set; }
         internal bool FileExists { get; set; }
         internal bool HashVerified { get; set; }
         internal bool EmbeddedVersionVerified { get; set; }
+        internal bool ProgressCompleted { get; set; }
+        internal bool ProgressFallbackUsed { get; set; }
+        internal bool Cancelled { get; set; }
+        internal string FailureStage { get; set; }
         internal string Message { get; set; }
     }
 
     internal sealed class CockpitBatchDownloadResult
     {
         internal bool Success { get; set; }
+        internal bool Cancelled { get; set; }
         internal int Completed { get; set; }
         internal int Failed { get; set; }
         internal List<CockpitDownloadItemResult> Items { get; private set; }
@@ -121,8 +163,138 @@ namespace IiqWorksToolbox
         }
     }
 
+    internal sealed class CockpitServiceStartAttempt
+    {
+        internal bool Success { get; private set; }
+        internal bool ServiceStarted { get; private set; }
+        internal bool HiddenStart { get; private set; }
+        internal bool CockpitUiStarted { get; private set; }
+        internal string Error { get; private set; }
+
+        internal static CockpitServiceStartAttempt ReadyToWait(
+            bool serviceStarted,
+            bool hiddenStart,
+            bool cockpitUiStarted)
+        {
+            return new CockpitServiceStartAttempt
+            {
+                Success = true,
+                ServiceStarted = serviceStarted,
+                HiddenStart = hiddenStart,
+                CockpitUiStarted = cockpitUiStarted,
+            };
+        }
+
+        internal static CockpitServiceStartAttempt Fail(string error)
+        {
+            return new CockpitServiceStartAttempt
+            {
+                Success = false,
+                Error = error,
+            };
+        }
+    }
+
+    internal sealed class CockpitServiceReadinessOutcome
+    {
+        internal bool Ready { get; set; }
+        internal bool ServiceStarted { get; set; }
+        internal bool HiddenStart { get; set; }
+        internal bool CockpitUiStarted { get; set; }
+        internal bool PostAllowed { get; set; }
+        internal string Error { get; set; }
+    }
+
+    internal static class CockpitServiceReadinessPolicy
+    {
+        internal static CockpitServiceReadinessOutcome Ensure(
+            Func<bool> probe,
+            Func<CockpitServiceStartAttempt> startService,
+            Action wait,
+            int maximumAttempts,
+            string timeoutError)
+        {
+            if (probe == null)
+            {
+                throw new ArgumentNullException("probe");
+            }
+            if (startService == null)
+            {
+                throw new ArgumentNullException("startService");
+            }
+            if (wait == null)
+            {
+                throw new ArgumentNullException("wait");
+            }
+            if (maximumAttempts < 1)
+            {
+                throw new ArgumentOutOfRangeException("maximumAttempts");
+            }
+
+            if (probe())
+            {
+                return new CockpitServiceReadinessOutcome
+                {
+                    Ready = true,
+                    PostAllowed = true,
+                };
+            }
+
+            CockpitServiceStartAttempt start;
+            try
+            {
+                start = startService();
+            }
+            catch (Exception ex)
+            {
+                start = CockpitServiceStartAttempt.Fail(
+                    "Cockpit 后台服务启动失败：" + ex.Message);
+            }
+            if (start == null || !start.Success)
+            {
+                return new CockpitServiceReadinessOutcome
+                {
+                    Error = start == null
+                        ? "Cockpit 后台服务启动没有返回结果。"
+                        : start.Error,
+                };
+            }
+
+            for (var attempt = 0; attempt < maximumAttempts; attempt++)
+            {
+                if (probe())
+                {
+                    return new CockpitServiceReadinessOutcome
+                    {
+                        Ready = true,
+                        ServiceStarted = start.ServiceStarted,
+                        HiddenStart = start.HiddenStart,
+                        CockpitUiStarted = start.CockpitUiStarted,
+                        PostAllowed = true,
+                    };
+                }
+                if (attempt + 1 < maximumAttempts)
+                {
+                    wait();
+                }
+            }
+
+            return new CockpitServiceReadinessOutcome
+            {
+                ServiceStarted = start.ServiceStarted,
+                HiddenStart = start.HiddenStart,
+                CockpitUiStarted = start.CockpitUiStarted,
+                Error = timeoutError,
+            };
+        }
+    }
+
     internal sealed partial class ToolboxService
     {
+        private const string CockpitDetailsCacheFormat =
+            "IiqWorksToolbox.CockpitDetails/1";
+        private static readonly object CockpitServiceStartGate = new object();
+
         internal OperationResult OpenCockpitLogin()
         {
             try
@@ -205,81 +377,129 @@ namespace IiqWorksToolbox
             out bool serviceStarted,
             out string error)
         {
-            serviceStarted = false;
-            error = null;
-            bool ignored;
-            if (TryReadCockpitLoginState(out ignored))
+            lock (CockpitServiceStartGate)
             {
-                return true;
-            }
-
-            if (string.Equals(
-                    Environment.GetEnvironmentVariable(
-                        "IIQWORKS_TOOLBOX_DISABLE_COCKPIT_AUTOSTART"),
-                    "1",
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                error = "Cockpit 后台服务不可用，且当前已禁用自动启动。";
-                return false;
-            }
-
-            var running = Process.GetProcessesByName(
-                "Kuka.Cockpit.Service");
-            try
-            {
-                if (running.Length == 0)
-                {
-                    var executable = paths.CockpitServicePath;
-                    if (string.IsNullOrWhiteSpace(executable) ||
-                        !File.Exists(executable))
+                var outcome = CockpitServiceReadinessPolicy.Ensure(
+                    delegate
                     {
-                        error =
-                            "未找到 Cockpit 后台服务。" +
-                            "请在“路径设置”中选择 Kuka.Cockpit.Service.exe。";
-                        return false;
-                    }
-                    if (!string.Equals(
-                            Path.GetFileName(executable),
-                            "Kuka.Cockpit.Service.exe",
-                            StringComparison.OrdinalIgnoreCase))
+                        bool loggedIn;
+                        return TryReadCockpitLoginState(out loggedIn);
+                    },
+                    delegate
                     {
-                        error =
-                            "Cockpit 后台服务路径不是 " +
-                            "Kuka.Cockpit.Service.exe，已拒绝启动。";
-                        return false;
-                    }
+                        if (!paths.CockpitFeatureAvailable)
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "未安装 iiQWorks.Cockpit 1.4，" +
+                                "后台仓库接口不可用。");
+                        }
+                        if (string.Equals(
+                                Environment.GetEnvironmentVariable(
+                                    "IIQWORKS_TOOLBOX_DISABLE_COCKPIT_AUTOSTART"),
+                                "1",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务不可用，且当前已禁用自动启动。");
+                        }
 
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = executable,
-                        WorkingDirectory = Path.GetDirectoryName(executable),
-                        UseShellExecute = true,
-                        WindowStyle = ProcessWindowStyle.Hidden,
-                    });
-                    serviceStarted = true;
-                }
-            }
-            finally
-            {
-                foreach (var process in running)
-                {
-                    process.Dispose();
-                }
-            }
+                        var running = Process.GetProcessesByName(
+                            "Kuka.Cockpit.Service");
+                        try
+                        {
+                            var activeProcessFound = false;
+                            foreach (var process in running)
+                            {
+                                try
+                                {
+                                    activeProcessFound = !process.HasExited &&
+                                        process.Threads.Count > 0;
+                                }
+                                catch
+                                {
+                                    activeProcessFound = false;
+                                }
+                                if (activeProcessFound)
+                                {
+                                    break;
+                                }
+                            }
+                            if (activeProcessFound)
+                            {
+                                return CockpitServiceStartAttempt.ReadyToWait(
+                                    false,
+                                    true,
+                                    false);
+                            }
+                        }
+                        finally
+                        {
+                            foreach (var process in running)
+                            {
+                                process.Dispose();
+                            }
+                        }
 
-            for (var attempt = 0; attempt < 40; attempt++)
-            {
-                if (TryReadCockpitLoginState(out ignored))
-                {
-                    return true;
-                }
-                Thread.Sleep(250);
-            }
+                        var executable = paths.CockpitServicePath;
+                        if (string.IsNullOrWhiteSpace(executable) ||
+                            !File.Exists(executable))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "未找到 Cockpit 后台服务。" +
+                                "请在“路径设置”中选择 Kuka.Cockpit.Service.exe。");
+                        }
+                        if (!string.Equals(
+                                Path.GetFileName(executable),
+                                "Kuka.Cockpit.Service.exe",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务路径不是 " +
+                                "Kuka.Cockpit.Service.exe，已拒绝启动。");
+                        }
 
-            error =
-                "Cockpit 后台服务未在 10 秒内就绪。" +
-                "请确认 Cockpit 1.4 安装完整，或手动打开 Cockpit 后重试。";
-            return false;
+                        var version = FileVersionInfo.GetVersionInfo(executable);
+                        if (!string.Equals(
+                                version.ProductName,
+                                "iiQWorks.Cockpit",
+                                StringComparison.OrdinalIgnoreCase) ||
+                            string.IsNullOrWhiteSpace(version.CompanyName) ||
+                            !version.CompanyName.StartsWith(
+                                "KUKA",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务身份校验失败，已拒绝启动。");
+                        }
+
+                        var started = Process.Start(new ProcessStartInfo
+                        {
+                            FileName = executable,
+                            WorkingDirectory = Path.GetDirectoryName(executable),
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            WindowStyle = ProcessWindowStyle.Hidden,
+                        });
+                        if (started == null)
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务启动没有返回进程。");
+                        }
+                        started.Dispose();
+                        return CockpitServiceStartAttempt.ReadyToWait(
+                            true,
+                            true,
+                            false);
+                    },
+                    delegate { Thread.Sleep(250); },
+                    80,
+                    "Cockpit 后台服务未在 20 秒内就绪。" +
+                        "请检查 Cockpit 安装或工具箱日志；" +
+                        "工具箱没有启动 Cockpit 主界面。");
+                serviceStarted = outcome.ServiceStarted;
+                error = outcome.Error;
+                return outcome.Ready;
+            }
         }
 
         private bool TryReadCockpitLoginState(out bool loggedIn)
@@ -375,7 +595,9 @@ namespace IiqWorksToolbox
                         ? serviceError + " 已从 Cockpit 官方索引缓存读取 " +
                           snapshot.Items.Count + " 个软件包" +
                           "（缓存更新：" + snapshot.CatalogUpdatedAt + "）。" +
-                          "目录可以浏览；下载前仍需完成 Cockpit 授权。"
+                          "目录可以浏览，类型和精确版本可离线筛选；" +
+                          "已读取过的完整详情也会保留在本地缓存。" +
+                          "下载前仍需完成 Cockpit 授权。"
                         : serviceError;
                     return snapshot;
                 }
@@ -491,7 +713,9 @@ namespace IiqWorksToolbox
                     if (!snapshot.LoggedIn)
                     {
                         snapshot.Message +=
-                            " 目录可以浏览；下载前请点击“浏览器授权”。";
+                            " 目录可以浏览，类型和精确版本可离线筛选；" +
+                            "已读取过的完整详情也会保留在本地缓存。" +
+                            "下载前请点击“浏览器授权”。";
                     }
                 }
                 else
@@ -549,6 +773,13 @@ namespace IiqWorksToolbox
             catch (WebException ex)
             {
                 CockpitCatalogItem cached;
+                if (TryReadToolboxCockpitPackageDetails(
+                        item,
+                        selectedVersion,
+                        out cached))
+                {
+                    return cached;
+                }
                 if (TryReadCachedCockpitPackageDetails(
                         item,
                         selectedVersion,
@@ -565,21 +796,302 @@ namespace IiqWorksToolbox
             var result = ParseCatalogItem(payload) ?? new CockpitCatalogItem();
             MergeCatalogItem(result, item);
             result.Version = selectedVersion;
+            var dependencies = new List<CockpitDependencyInfo>();
+            AddDistinctDependencies(dependencies, result.Dependencies);
+            AddDistinctDependencies(
+                dependencies,
+                ParseDependencies(GetValue(
+                    payload,
+                    "Dependencies",
+                    "Requirements",
+                    "RequiredSoftware")));
 
             object originalValue;
             if (TryGet(payload, "OriginalResult", out originalValue))
             {
                 var original = AsMap(originalValue);
+                AddDistinctDependencies(
+                    dependencies,
+                    ParseDependencies(GetValue(
+                        original,
+                        "Dependencies",
+                        "Requirements",
+                        "RequiredSoftware")));
                 object latestValue;
                 if (TryGet(original, "Latest", out latestValue))
                 {
-                    MergeCatalogItem(result, ParseCatalogItem(AsMap(latestValue)));
+                    var latest = AsMap(latestValue);
+                    MergeCatalogItem(result, ParseCatalogItem(latest));
+                    AddDistinctDependencies(
+                        dependencies,
+                        ParseDependencies(GetValue(
+                            latest,
+                            "Dependencies",
+                            "Requirements",
+                            "RequiredSoftware")));
                 }
                 MergeCatalogItem(result, ParseCatalogItem(original));
             }
             result.Dependencies.Clear();
-            result.Dependencies.AddRange(ParseDependencies(
-                GetValue(payload, "Dependencies")));
+            result.Dependencies.AddRange(dependencies);
+            TryWriteToolboxCockpitPackageDetails(result);
+            return result;
+        }
+
+        private static void AddDistinctDependencies(
+            ICollection<CockpitDependencyInfo> target,
+            IEnumerable<CockpitDependencyInfo> source)
+        {
+            foreach (var dependency in source ??
+                Enumerable.Empty<CockpitDependencyInfo>())
+            {
+                if (dependency == null)
+                {
+                    continue;
+                }
+                var exists = target.Any(existing =>
+                    string.Equals(
+                        existing.Identifier,
+                        dependency.Identifier,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(
+                        existing.Type,
+                        dependency.Type,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(
+                        existing.VersionRange,
+                        dependency.VersionRange,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    existing.IsSupported == dependency.IsSupported);
+                if (!exists)
+                {
+                    target.Add(dependency);
+                }
+            }
+        }
+
+        private static bool TryReadToolboxCockpitPackageDetails(
+            CockpitCatalogItem item,
+            string selectedVersion,
+            out CockpitCatalogItem result)
+        {
+            result = null;
+            try
+            {
+                var path = GetCockpitDetailsCachePath(
+                    item.Identifier ?? item.DisplayName,
+                    selectedVersion);
+                if (!File.Exists(path))
+                {
+                    return false;
+                }
+                var file = new FileInfo(path);
+                if (file.Length <= 0 || file.Length > 4L * 1024L * 1024L)
+                {
+                    return false;
+                }
+                var document = new JavaScriptSerializer
+                {
+                    MaxJsonLength = 8 * 1024 * 1024,
+                }.Deserialize<CockpitDetailsCacheDocument>(
+                    File.ReadAllText(path, Encoding.UTF8));
+                if (document == null ||
+                    !string.Equals(
+                        document.Format,
+                        CockpitDetailsCacheFormat,
+                        StringComparison.Ordinal) ||
+                    document.Item == null ||
+                    !string.Equals(
+                        document.Item.Version,
+                        selectedVersion,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                var cached = FromCockpitDetailsCache(document.Item);
+                if (!string.IsNullOrWhiteSpace(item.Identifier) &&
+                    !string.Equals(
+                        cached.Identifier,
+                        item.Identifier,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                MergeCatalogItem(cached, item);
+                cached.Version = selectedVersion;
+                result = cached;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void TryWriteToolboxCockpitPackageDetails(
+            CockpitCatalogItem item)
+        {
+            if (item == null ||
+                string.IsNullOrWhiteSpace(item.Version) ||
+                (string.IsNullOrWhiteSpace(item.Description) &&
+                 string.IsNullOrWhiteSpace(item.DocumentationUrl) &&
+                 string.IsNullOrWhiteSpace(item.ReleaseNotes) &&
+                 string.IsNullOrWhiteSpace(item.Author) &&
+                 string.IsNullOrWhiteSpace(item.ArticleNumber) &&
+                 item.Dependencies.Count == 0))
+            {
+                return;
+            }
+            string temporary = null;
+            try
+            {
+                var path = GetCockpitDetailsCachePath(
+                    item.Identifier ?? item.DisplayName,
+                    item.Version);
+                var root = Path.GetDirectoryName(path);
+                Directory.CreateDirectory(root);
+                temporary = Path.Combine(
+                    root,
+                    Guid.NewGuid().ToString("N") + ".tmp");
+                var document = new CockpitDetailsCacheDocument
+                {
+                    Format = CockpitDetailsCacheFormat,
+                    SavedUtc = DateTime.UtcNow.ToString("o"),
+                    Item = ToCockpitDetailsCache(item),
+                };
+                var json = new JavaScriptSerializer
+                {
+                    MaxJsonLength = 8 * 1024 * 1024,
+                }.Serialize(document);
+                File.WriteAllText(
+                    temporary,
+                    json,
+                    new UTF8Encoding(false));
+                if (File.Exists(path))
+                {
+                    File.Replace(temporary, path, null);
+                }
+                else
+                {
+                    File.Move(temporary, path);
+                }
+                temporary = null;
+            }
+            catch
+            {
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(temporary))
+                {
+                    try
+                    {
+                        File.Delete(temporary);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        private static string GetCockpitDetailsCachePath(
+            string identifier,
+            string version)
+        {
+            var configured = Environment.GetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_COCKPIT_DETAILS_CACHE_ROOT");
+            var root = string.IsNullOrWhiteSpace(configured)
+                ? Path.Combine(
+                    Environment.GetFolderPath(
+                        Environment.SpecialFolder.LocalApplicationData),
+                    "IiqWorksToolbox",
+                    "Cockpit",
+                    "PackageDetails")
+                : Environment.ExpandEnvironmentVariables(configured.Trim());
+            var identity = (identifier ?? string.Empty).Trim() + "|" +
+                (version ?? string.Empty).Trim();
+            byte[] digest;
+            using (var sha256 = SHA256.Create())
+            {
+                digest = sha256.ComputeHash(Encoding.UTF8.GetBytes(identity));
+            }
+            var fileName = BitConverter.ToString(digest)
+                .Replace("-", string.Empty)
+                .ToLowerInvariant() + ".json";
+            return Path.Combine(Path.GetFullPath(root), fileName);
+        }
+
+        private static CockpitDetailsCacheItem ToCockpitDetailsCache(
+            CockpitCatalogItem item)
+        {
+            return new CockpitDetailsCacheItem
+            {
+                Identifier = item.Identifier,
+                DisplayName = item.DisplayName,
+                Version = item.Version,
+                Type = item.Type,
+                FileName = item.FileName,
+                UploadedAt = item.UploadedAt,
+                Tags = item.Tags ?? new string[0],
+                Versions = item.Versions ?? new string[0],
+                Description = item.Description,
+                Author = item.Author,
+                ArticleNumber = item.ArticleNumber,
+                DocumentationUrl = item.DocumentationUrl,
+                ReleaseNotes = item.ReleaseNotes,
+                ChecksumSha256 = item.ChecksumSha256,
+                FileNamesByVersion =
+                    new Dictionary<string, string>(
+                        item.FileNamesByVersion,
+                        StringComparer.OrdinalIgnoreCase),
+                Dependencies = item.Dependencies.Select(dependency =>
+                    new CockpitDetailsCacheDependency
+                    {
+                        Identifier = dependency.Identifier,
+                        Type = dependency.Type,
+                        VersionRange = dependency.VersionRange,
+                        IsSupported = dependency.IsSupported,
+                    }).ToList(),
+            };
+        }
+
+        private static CockpitCatalogItem FromCockpitDetailsCache(
+            CockpitDetailsCacheItem source)
+        {
+            var result = new CockpitCatalogItem
+            {
+                Identifier = source.Identifier,
+                DisplayName = source.DisplayName,
+                Version = source.Version,
+                Type = source.Type,
+                FileName = source.FileName,
+                UploadedAt = source.UploadedAt,
+                Tags = source.Tags ?? new string[0],
+                Versions = source.Versions ?? new string[0],
+                Description = source.Description,
+                Author = source.Author,
+                ArticleNumber = source.ArticleNumber,
+                DocumentationUrl = source.DocumentationUrl,
+                ReleaseNotes = source.ReleaseNotes,
+                ChecksumSha256 = source.ChecksumSha256,
+            };
+            foreach (var pair in source.FileNamesByVersion ??
+                new Dictionary<string, string>())
+            {
+                result.FileNamesByVersion[pair.Key] = pair.Value;
+            }
+            foreach (var dependency in source.Dependencies ??
+                new List<CockpitDetailsCacheDependency>())
+            {
+                result.Dependencies.Add(new CockpitDependencyInfo
+                {
+                    Identifier = dependency.Identifier,
+                    Type = dependency.Type,
+                    VersionRange = dependency.VersionRange,
+                    IsSupported = dependency.IsSupported,
+                });
+            }
             return result;
         }
 
@@ -889,10 +1401,20 @@ namespace IiqWorksToolbox
             var batch = new CockpitBatchDownloadResult();
             for (var index = 0; index < requested.Count; index++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var result = DownloadCockpitPackage(requested[index]);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    batch.Cancelled = true;
+                    break;
+                }
+                var result = DownloadCockpitPackageOfficial(
+                    requested[index],
+                    cancellationToken);
                 batch.Items.Add(result);
-                if (result.Success)
+                if (result.Cancelled)
+                {
+                    batch.Cancelled = true;
+                }
+                else if (result.Success)
                 {
                     batch.Completed++;
                 }
@@ -904,101 +1426,16 @@ namespace IiqWorksToolbox
                 {
                     progress(result, index + 1, requested.Count);
                 }
+                if (batch.Cancelled)
+                {
+                    break;
+                }
             }
-            batch.Success = requested.Count > 0 && batch.Failed == 0;
+            batch.Success = requested.Count > 0 &&
+                !batch.Cancelled &&
+                batch.Failed == 0 &&
+                batch.Completed == requested.Count;
             return batch;
-        }
-
-        private CockpitDownloadItemResult DownloadCockpitPackage(
-            CockpitDownloadSelection selection)
-        {
-            var result = new CockpitDownloadItemResult
-            {
-                Identifier = selection.Identifier,
-                DisplayName = selection.DisplayName,
-                Version = selection.Version,
-                Type = selection.Type,
-            };
-            try
-            {
-                if (string.IsNullOrWhiteSpace(selection.Identifier) ||
-                    string.IsNullOrWhiteSpace(selection.Version))
-                {
-                    throw new InvalidOperationException("软件包标识和精确版本不能为空。");
-                }
-
-                var requestItem = new Dictionary<string, object>
-                {
-                    { "fileName", selection.FileName ?? string.Empty },
-                    { "id", selection.Identifier },
-                    { "name", selection.DisplayName ?? selection.Identifier },
-                    { "version", selection.Version },
-                    { "itemType", selection.Type ?? "kop" },
-                    { "tags", selection.Tags ?? new string[0] },
-                };
-                var request = new Dictionary<string, object>
-                {
-                    {
-                        "itemsToDownload",
-                        new object[] { requestItem }
-                    },
-                };
-                var downloadId = Guid.NewGuid().ToString("D");
-                var payload = PostCockpitJson(
-                    GetCockpitRepositoryBase() +
-                    "/DownloadPackage?downloadId=" +
-                    Uri.EscapeDataString(downloadId),
-                    request);
-                var responseItems = AsList(payload);
-                var response = responseItems.Count > 0
-                    ? AsMap(responseItems[0])
-                    : AsMap(payload);
-                result.TargetFilePath = ReadString(
-                    response,
-                    "targetFilePath",
-                    "TargetFilePath");
-                result.Sha256 = ReadString(response, "sha256", "Sha256");
-                result.FileExists =
-                    !string.IsNullOrWhiteSpace(result.TargetFilePath) &&
-                    File.Exists(result.TargetFilePath);
-                if (!result.FileExists)
-                {
-                    result.Message = "Cockpit 未返回可用的本地文件。";
-                    return result;
-                }
-
-                var actualHash = ComputeSha256(result.TargetFilePath);
-                result.HashVerified = string.IsNullOrWhiteSpace(result.Sha256) ||
-                    string.Equals(
-                        actualHash,
-                        result.Sha256,
-                        StringComparison.OrdinalIgnoreCase);
-                result.Sha256 = actualHash;
-
-                result.EmbeddedVersionVerified = true;
-                if (string.Equals(
-                    Path.GetExtension(result.TargetFilePath),
-                    ".kop",
-                    StringComparison.OrdinalIgnoreCase))
-                {
-                    var manifest = ReadKopManifest(result.TargetFilePath);
-                    result.EmbeddedVersionVerified = VersionEquals(
-                        manifest.Version,
-                        selection.Version);
-                }
-                result.Success = result.FileExists &&
-                    result.HashVerified &&
-                    result.EmbeddedVersionVerified;
-                result.Message = result.Success
-                    ? "下载完成并通过文件、哈希与内嵌版本校验。"
-                    : "下载完成，但完整性或内嵌版本校验未通过。";
-                return result;
-            }
-            catch (Exception ex)
-            {
-                result.Message = ex.Message;
-                return result;
-            }
         }
 
         private string GetCockpitApiRoot()
@@ -1015,31 +1452,6 @@ namespace IiqWorksToolbox
         {
             return (paths.ResolveCockpitRestBase() ?? string.Empty)
                 .TrimEnd('/');
-        }
-
-        private static bool VersionEquals(string embedded, string requested)
-        {
-            Version embeddedVersion;
-            Version requestedVersion;
-            if (Version.TryParse(NormalizeVersion(embedded), out embeddedVersion) &&
-                Version.TryParse(NormalizeVersion(requested), out requestedVersion))
-            {
-                return embeddedVersion.Major == requestedVersion.Major &&
-                    embeddedVersion.Minor == requestedVersion.Minor &&
-                    embeddedVersion.Build == requestedVersion.Build &&
-                    (requestedVersion.Revision < 0 ||
-                     embeddedVersion.Revision == requestedVersion.Revision);
-            }
-            return string.Equals(
-                embedded,
-                requested,
-                StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static string NormalizeVersion(string value)
-        {
-            var parts = (value ?? string.Empty).Split('.');
-            return parts.Length == 3 ? value + ".0" : value;
         }
 
         private static CockpitCatalogItem ParseCatalogItem(
@@ -1064,25 +1476,37 @@ namespace IiqWorksToolbox
                     source,
                     "UploadedAt",
                     "PublishedAt",
-                    "ReleaseDate"),
+                    "ReleaseDate",
+                    "UploadDate",
+                    "PublicationDate"),
                 Description = ReadString(
                     source,
                     "Description",
                     "ShortDescription",
-                    "Summary"),
-                Author = ReadString(source, "Author"),
-                ArticleNumber = ReadString(source, "ArticleNumber"),
+                    "Summary",
+                    "LongDescription",
+                    "ProductDescription",
+                    "DescriptionMarkdown"),
+                Author = ReadString(source, "Author", "Publisher"),
+                ArticleNumber = ReadString(
+                    source,
+                    "ArticleNumber",
+                    "MaterialNumber"),
                 DocumentationUrl = ReadString(
                     source,
                     "DocumentationUrl",
                     "DocumentationUri",
                     "DocumentationLink",
-                    "XpertLink"),
+                    "Documentation",
+                    "XpertLink",
+                    "XpertUri"),
                 ReleaseNotes = ReadString(
                     source,
                     "ReleaseNotes",
                     "VersionNotes",
-                    "Changelog"),
+                    "Changelog",
+                    "ChangeLog",
+                    "VersionDescription"),
                 ChecksumSha256 = ReadString(
                     source,
                     "ChecksumSha256Hex",
@@ -1102,8 +1526,11 @@ namespace IiqWorksToolbox
             {
                 item.FileNamesByVersion[item.Version] = item.FileName;
             }
-            item.Dependencies.AddRange(ParseDependencies(
-                GetValue(source, "Dependencies")));
+            item.Dependencies.AddRange(ParseDependencies(GetValue(
+                source,
+                "Dependencies",
+                "Requirements",
+                "RequiredSoftware")));
             if (string.IsNullOrWhiteSpace(item.Identifier) &&
                 string.IsNullOrWhiteSpace(item.DisplayName))
             {
@@ -1192,7 +1619,19 @@ namespace IiqWorksToolbox
                 return;
             }
             target.Identifier = FirstText(target.Identifier, source.Identifier);
-            target.DisplayName = FirstText(target.DisplayName, source.DisplayName);
+            if (string.IsNullOrWhiteSpace(target.DisplayName) ||
+                (string.Equals(
+                     target.DisplayName,
+                     target.Identifier,
+                     StringComparison.OrdinalIgnoreCase) &&
+                 !string.IsNullOrWhiteSpace(source.DisplayName) &&
+                 !string.Equals(
+                     source.DisplayName,
+                     source.Identifier,
+                     StringComparison.OrdinalIgnoreCase)))
+            {
+                target.DisplayName = source.DisplayName;
+            }
             target.Version = FirstText(target.Version, source.Version);
             target.Type = FirstText(target.Type, source.Type);
             target.FileName = FirstText(target.FileName, source.FileName);
@@ -1270,6 +1709,22 @@ namespace IiqWorksToolbox
             object body,
             int timeoutMilliseconds)
         {
+            return SendCockpitJson(
+                url,
+                method,
+                body,
+                timeoutMilliseconds,
+                CancellationToken.None);
+        }
+
+        private object SendCockpitJson(
+            string url,
+            string method,
+            object body,
+            int timeoutMilliseconds,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = method;
             request.Accept = "application/json";
@@ -1277,27 +1732,65 @@ namespace IiqWorksToolbox
             request.Timeout = timeoutMilliseconds;
             request.ReadWriteTimeout = timeoutMilliseconds;
             request.Proxy = null;
-            if (body != null)
+            request.ServicePoint.ConnectionLimit = Math.Max(
+                request.ServicePoint.ConnectionLimit,
+                4);
+            var cancellationRegistration =
+                cancellationToken.Register(request.Abort);
+            try
             {
-                var json = new JavaScriptSerializer().Serialize(body);
-                var bytes = Encoding.UTF8.GetBytes(json);
-                request.ContentLength = bytes.Length;
-                using (var stream = request.GetRequestStream())
+                if (body != null)
                 {
-                    stream.Write(bytes, 0, bytes.Length);
+                    var json = new JavaScriptSerializer().Serialize(body);
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    request.ContentLength = bytes.Length;
+                    using (var stream = request.GetRequestStream())
+                    {
+                        stream.Write(bytes, 0, bytes.Length);
+                    }
+                }
+                else if (string.Equals(
+                    method,
+                    "POST",
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    request.ContentLength = 0;
+                }
+                using (var response = (HttpWebResponse)request.GetResponse())
+                using (var stream = response.GetResponseStream())
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    var json = reader.ReadToEnd();
+                    return string.IsNullOrWhiteSpace(json)
+                        ? null
+                        : new JavaScriptSerializer
+                        {
+                            MaxJsonLength = int.MaxValue,
+                        }.DeserializeObject(json);
                 }
             }
-            using (var response = (HttpWebResponse)request.GetResponse())
-            using (var stream = response.GetResponseStream())
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            catch (WebException ex)
             {
-                var json = reader.ReadToEnd();
-                return string.IsNullOrWhiteSpace(json)
-                    ? null
-                    : new JavaScriptSerializer
+                try
+                {
+                    if (cancellationToken.IsCancellationRequested)
                     {
-                        MaxJsonLength = int.MaxValue,
-                    }.DeserializeObject(json);
+                        throw new OperationCanceledException(
+                            cancellationToken);
+                    }
+                    throw;
+                }
+                finally
+                {
+                    if (ex.Response != null)
+                    {
+                        ex.Response.Close();
+                    }
+                }
+            }
+            finally
+            {
+                cancellationRegistration.Dispose();
             }
         }
 
