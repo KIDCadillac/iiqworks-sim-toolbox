@@ -5,13 +5,13 @@ Last updated: 2026-08-03
 ## Current Position
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `codex/v2-ui-polish`
+- Current working branch: `main` (V2 manifest promotion is in review)
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen V1 milestone: `1.12.1.0`
 - Post-freeze VC cleanup baseline: `1.12.2.0`
-- GitHub Latest remains `v1.10.0.0` until the verified V2 `1.14.0.0` candidate
-  is published. V1 itself stays frozen and its update manifest is unchanged.
+- GitHub Latest is now V2 `v1.14.0.0`. V1 itself stays frozen and its tracked
+  update manifest remains byte-identical at public `v1.10.0.0`.
 - The tracked stable update manifest matches the real public `v1.10.0.0` ZIP
   size and SHA-256 and is intentionally unchanged by the V2 release.
 - The V2 shell and product workflow changes are merged into `main` through
@@ -34,9 +34,9 @@ Last updated: 2026-08-03
 - At the user's request, a test copy is installed separately as `V2 Preview`;
   it does not overwrite the existing V1 executable or shortcut target.
 
-## V2 1.14 Latest Candidate
+## Published V2 1.14 Latest
 
-- V2 file version is `1.14.0.0`. The candidate keeps the existing Preview
+- V2 file version is `1.14.0.0`. The package keeps the existing Preview
   product, channel, executable and installer identities so public `1.13.0.0`
   clients can upgrade without crossing into the frozen V1 update chain.
 - The configuration workbench is now a three-column horizontal flow: selected
@@ -53,9 +53,13 @@ Last updated: 2026-08-03
   online-update staging and paired rollback. A startup-level Per-Monitor V2
   compatibility call covers the first public `1.13` -> `1.14` upgrade because
   the immutable `1.13` updater replaces only the executable.
-- GitHub source PR, tag, Release and the verified public `update/v2-preview.json`
-  promotion are not yet complete. Until the public asset is downloaded back and
-  verified, the tracked V2 manifest correctly remains on `1.13.0.0`.
+- Source PR #5 and both GitHub CI runs passed before merge. Tag `v1.14.0.0` is
+  published as a non-prerelease GitHub Latest Release.
+- Public ZIP: `IiqWorksToolbox-V2-Preview-1.14.0.0.zip`, `295055` bytes,
+  SHA-256 `815A045B900108AFA8DD928ED56744F0DD1ED6EAF6286D532775D70B79C8FFC1`.
+  GitHub asset digest, checksum file, anonymous public download and the repeated
+  isolated package smoke all match. The V2 manifest promotion is the only
+  remaining publication transaction.
 
 ## Published V2 Preview
 

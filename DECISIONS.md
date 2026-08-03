@@ -76,6 +76,11 @@ Last updated: 2026-08-03
   - Reason: the already-published `1.13` updater is immutable and copies only
     the EXE on its first update to `1.14`; the sidecar becomes transactional for
     fresh installs and every update performed by `1.14` or later.
+- The immutable public compatibility artifact is `v1.14.0.0`: ZIP size
+  `295055`, SHA-256
+  `815A045B900108AFA8DD928ED56744F0DD1ED6EAF6286D532775D70B79C8FFC1`.
+  Promote exactly these verified values to `update/v2-preview.json`; do not
+  derive manifest data from a local rebuild after publication.
 
 ### Project memory and context
 
