@@ -523,7 +523,8 @@ try {
         -LogPath $updateLog `
         -SkipRestart `
         -ForcePostReplaceFailure | Out-Null
-    if ($LASTEXITCODE -eq 0 -or
+    $rollbackExitCode = $LASTEXITCODE
+    if ($rollbackExitCode -eq 0 -or
         (Get-FileHash -LiteralPath $updateTarget -Algorithm SHA256).Hash `
             -ne $oldHash -or
         @(Get-ChildItem -LiteralPath $updateApplyRoot `
@@ -533,6 +534,7 @@ try {
             -ne $staleRollbackHash) {
         throw 'V2 Preview update apply rollback path failed.'
     }
+    $global:LASTEXITCODE = 0
 
     [pscustomobject] @{
         Channel = $manifest.channel
