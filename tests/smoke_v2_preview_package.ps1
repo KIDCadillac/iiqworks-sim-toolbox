@@ -194,14 +194,14 @@ $stableShortcutName = 'iiQWorks ' + (
 $stableDesktopShortcut = Join-Path $desktopRoot $stableShortcutName
 $stableStartShortcut = Join-Path $stableStartRoot $stableShortcutName
 $shell = New-Object -ComObject WScript.Shell
-New-TestShortcut `
-    -Shell $shell `
-    -Path $stableDesktopShortcut `
-    -TargetPath $stableExecutable
-New-TestShortcut `
-    -Shell $shell `
-    -Path $stableStartShortcut `
-    -TargetPath $stableExecutable
+[IO.File]::WriteAllBytes(
+    $stableDesktopShortcut,
+    [Text.Encoding]::UTF8.GetBytes('frozen-v1-desktop-shortcut')
+)
+[IO.File]::WriteAllBytes(
+    $stableStartShortcut,
+    [Text.Encoding]::UTF8.GetBytes('frozen-v1-start-shortcut')
+)
 
 $stableRoots = @(
     $v1Root,
