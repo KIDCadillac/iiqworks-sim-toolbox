@@ -53,6 +53,30 @@ Last updated: 2026-08-03
   Publish exactly that metadata on the preview manifest; never point V2 at a
   mutable branch artifact and never move the release tag.
 
+### V2 GitHub Latest compatibility bridge
+
+- Publish `1.14.0.0` as a non-prerelease GitHub Latest Release with tag
+  `v1.14.0.0`, while retaining `channel=preview`, the V2 Preview product ID,
+  executable name, installer name and isolated install/cache roots inside the
+  package and update manifest.
+  - Reason: GitHub should present the current V2 product first, but already
+    installed `1.13.0.0` V2 Preview clients must continue through their proven
+    updater identity rather than being stranded or redirected into V1.
+- Treat GitHub's Latest flag as presentation metadata, not as the updater
+  channel. V2 discovers releases only through `update/v2-preview.json`; V1
+  remains pinned to byte-identical `update/latest.json`.
+- Release publication and manifest promotion remain separate transactions.
+  Publish initially as a draft, download and verify the immutable public asset,
+  then expose the Release as Latest; only afterward may a second reviewed PR
+  promote its exact URL, size and SHA-256 into the V2 manifest.
+- Treat the V2 `.exe.config` as an authenticated delivery artifact: list its
+  exact identity and SHA-256 in the package, install/uninstall it with the EXE,
+  and replace or roll back both files as one update transaction.
+- Retain an earliest-entry Per-Monitor V2 compatibility call in the EXE.
+  - Reason: the already-published `1.13` updater is immutable and copies only
+    the EXE on its first update to `1.14`; the sidecar becomes transactional for
+    fresh installs and every update performed by `1.14` or later.
+
 ### Project memory and context
 
 - Treat `PROJECT_STATE.md`, `HANDOFF.md`, `TODO.md`, and `DECISIONS.md` as the

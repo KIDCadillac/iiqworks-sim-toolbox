@@ -676,13 +676,13 @@ namespace IiqWorksToolbox
 
         private bool Confirm(string message)
         {
-            return MessageBox.Show(
-                    this,
-                    message,
-                    "iiQWorks.Sim 插件工具箱",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            return ToolboxMessageDialog.Confirm(
+                this,
+                "iiQWorks.Sim 插件工具箱",
+                message,
+                "确认继续",
+                "取消",
+                true);
         }
 
         private bool Authorize(string action)

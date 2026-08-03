@@ -636,6 +636,27 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             if item.is_file()
         }
 
+    @staticmethod
+    def _csharp_type_body(source: str, type_name: str) -> str:
+        declaration = re.search(
+            rf"\bclass\s+{re.escape(type_name)}\s*:\s*Form\b",
+            source,
+        )
+        if declaration is None:
+            raise AssertionError(f"Form type not found: {type_name}")
+        opening = source.find("{", declaration.end())
+        if opening < 0:
+            raise AssertionError(f"Form body not found: {type_name}")
+        depth = 0
+        for index in range(opening, len(source)):
+            if source[index] == "{":
+                depth += 1
+            elif source[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    return source[opening : index + 1]
+        raise AssertionError(f"Unclosed Form body: {type_name}")
+
     def _set_active_profile(self, profile_name: str) -> None:
         app_config = self.sim_root / "AppConfig/1.3.0/app.config"
         document = ET.parse(app_config)
@@ -887,6 +908,16 @@ $message = $resultType.GetProperty(
             if channel == "preview"
             else "iiQWorks.Sim Plugin Toolbox"
         )
+        config_name = executable_name + ".config"
+        config = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "App.config"
+        ).read_bytes()
+        installer = b"param([string] $InstallRootOverride)\n"
+        package_files = {
+            executable_name: executable,
+            config_name: config,
+            installer_name: installer,
+        }
         with zipfile.ZipFile(
             archive_path,
             mode="w",
@@ -903,17 +934,23 @@ $message = $resultType.GetProperty(
                         "targetFramework": ".NET Framework 4.8",
                         "executableFileName": executable_name,
                         "executableSha256": executable_hash,
+                        "configurationFileName": config_name,
+                        "configurationSha256": hashlib.sha256(
+                            config
+                        ).hexdigest(),
+                        "files": [
+                            {
+                                "name": name,
+                                "length": len(content),
+                                "sha256": hashlib.sha256(content).hexdigest(),
+                            }
+                            for name, content in sorted(package_files.items())
+                        ],
                     }
                 ),
             )
-            archive.writestr(
-                f"{root}/{executable_name}",
-                executable,
-            )
-            archive.writestr(
-                f"{root}/{installer_name}",
-                "param([string] $InstallRootOverride)\n",
-            )
+            for name, content in package_files.items():
+                archive.writestr(f"{root}/{name}", content)
         return archive_path.read_bytes()
 
     def test_update_check_reports_new_version(self) -> None:
@@ -1002,6 +1039,7 @@ $message = $resultType.GetProperty(
         self.assertIn("dist\\candidate-v2-preview.json", script)
         self.assertIn("[ValidateSet('preview')]", script)
         self.assertIn("[Parameter(Mandatory = $true)]", script)
+        self.assertIn("[switch] $LatestRelease", script)
         self.assertIn("channel = $Channel", script)
         self.assertIn("package-v2-preview.ps1", script)
         self.assertNotIn("'package.ps1'", script)
@@ -1017,6 +1055,59 @@ $message = $resultType.GetProperty(
         )
         self.assertNotIn("[switch] $SkipTests", script)
         self.assertNotIn("update\\latest.json", script)
+
+    def test_latest_release_bridge_keeps_preview_update_identity(
+        self,
+    ) -> None:
+        release = (REPO_ROOT / "scripts" / "release.ps1").read_text(
+            encoding="utf-8"
+        )
+        assembly = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "Properties"
+            / "AssemblyInfo.cs"
+        ).read_text(encoding="utf-8")
+        package_script = (
+            REPO_ROOT / "scripts" / "package-v2-preview.ps1"
+        ).read_text(encoding="utf-8")
+        documentation = "\n".join(
+            (
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+            )
+        )
+
+        self.assertRegex(
+            release,
+            re.compile(
+                r'\$tag\s*=\s*if\s*\(\$LatestRelease\)\s*\{\s*'
+                r'"v\$version"\s*\}\s*else\s*\{\s*'
+                r'"v\$version-preview\.\$PreviewIteration"\s*\}',
+                re.DOTALL,
+            ),
+        )
+        self.assertIn("dist\\candidate-v2-preview.json", release)
+        self.assertIn("channel = $Channel", release)
+        self.assertNotIn("update\\latest.json", release)
+        self.assertIn("channel = 'preview'", package_script)
+        self.assertIn(
+            "product = 'iiQWorks.Sim Plugin Toolbox V2 Preview'",
+            package_script,
+        )
+        self.assertIn("IiqWorksToolbox-V2-Preview.exe", package_script)
+        self.assertIn("Install-V2-Preview.ps1", package_script)
+        self.assertIn('AssemblyVersion("1.14.0.0")', assembly)
+        self.assertIn('AssemblyFileVersion("1.14.0.0")', assembly)
+        self.assertIn("-LatestRelease", documentation)
+        self.assertRegex(
+            documentation,
+            re.compile(
+                r"GitHub.{0,80}Latest.{0,500}preview.{0,160}兼容",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        )
 
     def test_v2_preview_package_identity_matches_updater(self) -> None:
         updater = (
@@ -1041,6 +1132,53 @@ $message = $resultType.GetProperty(
             expected_product.group(1),
         )
         self.assertIn("channel = 'preview'", package_script)
+
+    def test_v2_preview_config_is_handled_by_every_delivery_stage(
+        self,
+    ) -> None:
+        config_name = "IiqWorksToolbox-V2-Preview.exe.config"
+        package_script = (
+            REPO_ROOT / "scripts" / "package-v2-preview.ps1"
+        ).read_text(encoding="utf-8")
+        install_script = (
+            REPO_ROOT
+            / "packaging"
+            / "IiqWorksToolbox.V2Preview"
+            / "Install-V2-Preview.ps1"
+        ).read_text(encoding="utf-8")
+        uninstall_script = (
+            REPO_ROOT
+            / "packaging"
+            / "IiqWorksToolbox.V2Preview"
+            / "Uninstall-V2-Preview.ps1"
+        ).read_text(encoding="utf-8")
+        updater = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "UpdateService.cs"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("$sourceExe + '.config'", package_script)
+        self.assertIn(config_name, package_script)
+        self.assertIn("Copy-Item", package_script)
+        self.assertIn(config_name, install_script)
+        self.assertIn("Get-FileHash", install_script)
+        self.assertIn("Copy-Item", install_script)
+        self.assertIn(config_name, uninstall_script)
+        self.assertIn("Remove-Item", uninstall_script)
+        self.assertIn(config_name, updater)
+        for parameter in (
+            "SourceConfig",
+            "TargetConfig",
+            "ExpectedConfigSha256",
+        ):
+            self.assertIn(parameter, updater)
+        self.assertRegex(
+            updater,
+            re.compile(
+                r"\$TargetConfig\s*\+\s*'\.rollback\.'"
+                r".{0,1000}\$TargetConfig\s*\+\s*'\.new\.'",
+                re.DOTALL,
+            ),
+        )
 
     def test_v2_default_update_channel_is_separate_from_v1_stable(
         self,
@@ -1280,6 +1418,32 @@ $message = $resultType.GetProperty(
             self.assertEqual(len(manifest_names), 1)
             package_manifest = json.loads(
                 archive.read(manifest_names[0]).decode("utf-8-sig")
+            )
+            package_root = str(Path(manifest_names[0]).parent).replace(
+                "\\", "/"
+            )
+            config_name = "IiqWorksToolbox-V2-Preview.exe.config"
+            config_member = f"{package_root}/{config_name}"
+            self.assertIn(config_member, archive.namelist())
+            config_bytes = archive.read(config_member)
+            self.assertEqual(
+                package_manifest["configurationFileName"],
+                config_name,
+            )
+            self.assertEqual(
+                package_manifest["configurationSha256"].lower(),
+                hashlib.sha256(config_bytes).hexdigest(),
+            )
+            config_entries = [
+                entry
+                for entry in package_manifest["files"]
+                if entry["name"] == config_name
+            ]
+            self.assertEqual(len(config_entries), 1)
+            self.assertEqual(config_entries[0]["length"], len(config_bytes))
+            self.assertEqual(
+                config_entries[0]["sha256"].lower(),
+                hashlib.sha256(config_bytes).hexdigest(),
             )
 
         package_hash = hashlib.sha256(package_bytes).hexdigest()
@@ -1884,10 +2048,17 @@ $message = $resultType.GetProperty(
         payload = json.loads(result.stdout)
         expected_true_fields = {
             "horizontalLayout",
+            "threePaneLayout",
             "configurationLeft",
             "catalogRight",
             "leftPaneRatioWithinTolerance",
             "dropTargetsConfigured",
+            "trashBetweenPanes",
+            "sourceButtonsEqual",
+            "dragThresholdConfigured",
+            "trashAcceptsBoundPackage",
+            "trashRejectsCatalogResource",
+            "trashRejectsStalePackage",
             "previewMode",
             "sourceSwitchToOnline",
             "sourceReturnsLocal",
@@ -1926,6 +2097,123 @@ $message = $resultType.GetProperty(
         self.assertEqual(payload["contextSwitchStaleCode"], "stale")
         self.assertEqual(payload["networkCallCount"], 0)
         self.assertEqual(payload["mutationCallCount"], 0)
+
+    def test_v2_ui_is_per_monitor_dpi_themed_and_renders_offscreen(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        app_config = ET.parse(source_root / "App.config").getroot()
+        dpi_entries = app_config.findall(
+            "./System.Windows.Forms.ApplicationConfigurationSection/add"
+        )
+        self.assertEqual(
+            [
+                entry.attrib.get("value")
+                for entry in dpi_entries
+                if entry.attrib.get("key") == "DpiAwareness"
+            ],
+            ["PerMonitorV2"],
+        )
+        project = (source_root / "IiqWorksToolbox.csproj").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('<None Include="App.config"', project)
+
+        form_types: set[str] = set()
+        native_message_boxes: list[str] = []
+        for source_path in sorted(source_root.glob("*.cs")):
+            source = source_path.read_text(encoding="utf-8")
+            for line_number, line in enumerate(source.splitlines(), 1):
+                if "MessageBox.Show(" in line:
+                    native_message_boxes.append(
+                        f"{source_path.name}:{line_number}"
+                    )
+            for match in re.finditer(
+                r"\binternal\s+sealed\s+class\s+(\w+)\s*:\s*Form\b",
+                source,
+            ):
+                type_name = match.group(1)
+                form_types.add(type_name)
+                body = self._csharp_type_body(source, type_name)
+                self.assertIn(
+                    "AutoScaleMode = AutoScaleMode.Dpi;",
+                    body,
+                    type_name,
+                )
+
+        self.assertEqual(
+            form_types,
+            {
+                "AboutDialog",
+                "LicensePasswordDialog",
+                "LicenseRiskWarningDialog",
+                "LicenseWorkspaceNoticeDialog",
+                "MainForm",
+                "ProfileManagementDialog",
+                "ToolboxMessageDialog",
+                "VisualComponentsProcessSelectionDialog",
+            },
+        )
+        self.assertEqual(native_message_boxes, [])
+
+        for arguments, file_name in (
+            (
+                ("--workbench-preview", "--workbench-source", "local"),
+                "workbench-local-dpi.png",
+            ),
+            (("--message-dialog-preview",), "message-dialog-dpi.png"),
+        ):
+            with self.subTest(file_name=file_name):
+                screenshot = self.temp_dir / file_name
+                result = self._run(
+                    *arguments,
+                    "--screenshot",
+                    str(screenshot),
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(screenshot.is_file())
+                self.assertGreater(screenshot.stat().st_size, 1000)
+
+    def test_dpi_compatibility_is_enabled_before_winforms_startup(
+        self,
+    ) -> None:
+        program = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "Program.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("new IntPtr(-4)", program)
+        self.assertIn("SetProcessDpiAwarenessContext", program)
+        main_start = program.index("private static int Main(string[] args)")
+        main_core_start = program.index("private static int MainCore(")
+        main_body = program[main_start:main_core_start]
+        self.assertLess(
+            main_body.index("TryEnablePerMonitorV2Dpi();"),
+            main_body.index("ConfigureConsoleEncoding();"),
+        )
+        compatibility_start = program.index(
+            "private static void TryEnablePerMonitorV2Dpi()"
+        )
+        compatibility_end = program.index(
+            "private static void ConfigureConsoleEncoding()",
+            compatibility_start,
+        )
+        compatibility_body = program[
+            compatibility_start:compatibility_end
+        ]
+        self.assertIn("dpiCompatibilityAttempted = true;", compatibility_body)
+        self.assertIn("catch (Exception)", compatibility_body)
+        self.assertIn("dpiCompatibilityEnabled = false;", compatibility_body)
+
+        result = self._run(
+            "--self-test-dpi-compatibility",
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["attempted"], payload)
+        self.assertTrue(payload["safeFallback"], payload)
+        self.assertEqual(payload["context"], "PerMonitorV2")
+        self.assertIsInstance(payload["enabled"], bool)
 
     def test_kop_install_planner_is_deterministic_and_fail_safe(self) -> None:
         result = self._run(
@@ -3050,8 +3338,17 @@ $message = $resultType.GetProperty(
         if method_end < 0:
             method_end = len(source)
         stop_method = source[method_start:method_end]
-        self.assertIn("MessageBoxButtons.YesNo", stop_method)
-        self.assertIn("MessageBoxDefaultButton.Button2", stop_method)
+        self.assertIn("ToolboxMessageDialog.Confirm", stop_method)
+        self.assertIn('"取消"', stop_method)
+        self.assertRegex(
+            stop_method,
+            re.compile(
+                r'ToolboxMessageDialog\.Confirm\(.{0,1800}'
+                r'"取消",\s*true\)',
+                re.DOTALL,
+            ),
+        )
+        self.assertNotIn("MessageBox.Show", stop_method)
         self.assertIn("await Task.Run", stop_method)
         finally_position = stop_method.find("finally")
         self.assertGreaterEqual(finally_position, 0)

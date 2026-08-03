@@ -159,6 +159,8 @@ namespace IiqWorksToolbox
         {
             remainingSeconds = 5;
             Text = "许可证管理提示";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
@@ -322,6 +324,8 @@ namespace IiqWorksToolbox
         {
             remainingSeconds = 5;
             Text = "许可证高风险操作警示";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
@@ -381,7 +385,9 @@ namespace IiqWorksToolbox
             {
                 Text = "即将执行：" + (action ?? "许可证变更"),
                 Location = new Point(24, 96),
-                AutoSize = true,
+                AutoSize = false,
+                Size = new Size(542, 24),
+                AutoEllipsis = true,
                 Font = new Font(
                     "Microsoft YaHei UI",
                     9.5F,
@@ -415,7 +421,8 @@ namespace IiqWorksToolbox
             {
                 Text = "我已看完并理解上述风险，确认不是随便试按。",
                 Location = new Point(24, 330),
-                AutoSize = true,
+                AutoSize = false,
+                Size = new Size(542, 32),
                 ForeColor = ToolboxTheme.Text,
             };
             acknowledgement.CheckedChanged += delegate
@@ -509,6 +516,8 @@ namespace IiqWorksToolbox
         internal LicensePasswordDialog(string action)
         {
             Text = "许可证操作确认";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
@@ -590,12 +599,11 @@ namespace IiqWorksToolbox
                 if (!LicenseOperationGuard.IsAuthorizedPassword(password.Text))
                 {
                     password.Clear();
-                    MessageBox.Show(
+                    ToolboxMessageDialog.ShowInformation(
                         this,
-                        "口令不正确，许可证配置未修改。",
                         "许可证操作确认",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
+                        "口令不正确，许可证配置未修改。",
+                        "知道了");
                     password.Focus();
                     return;
                 }

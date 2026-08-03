@@ -53,6 +53,8 @@ namespace IiqWorksToolbox
         public string PackageRoot { get; set; }
         public string ExecutablePath { get; set; }
         public string ExecutableSha256 { get; set; }
+        public string ConfigurationPath { get; set; }
+        public string ConfigurationSha256 { get; set; }
         public string InstallerPath { get; set; }
     }
 
@@ -69,6 +71,8 @@ namespace IiqWorksToolbox
             "KIDCadillac/iiqworks-sim-toolbox/main/update/v2-preview.json";
         internal const string PreviewExecutableName =
             "IiqWorksToolbox-V2-Preview.exe";
+        internal const string PreviewConfigurationName =
+            "IiqWorksToolbox-V2-Preview.exe.config";
         internal const string PreviewInstallerName =
             "Install-V2-Preview.ps1";
         internal const string StableProductDirectoryName =
@@ -304,6 +308,12 @@ namespace IiqWorksToolbox
                 var executableFileName = ReadString(
                     portableManifest,
                     "executableFileName");
+                var configurationHash = ReadString(
+                    portableManifest,
+                    "configurationSha256");
+                var configurationFileName = ReadString(
+                    portableManifest,
+                    "configurationFileName");
                 if (!string.Equals(
                     portableSchemaVersion,
                     "1",
@@ -344,20 +354,37 @@ namespace IiqWorksToolbox
                     throw new InvalidDataException(
                         "便携包主程序名称不匹配，已拒绝安装。");
                 }
+                if (!string.Equals(
+                    configurationFileName,
+                    PreviewConfigurationName,
+                    StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException(
+                        "便携包程序配置名称不匹配，已拒绝安装。");
+                }
+                if (NormalizeHash(configurationHash).Length != 64)
+                {
+                    throw new InvalidDataException(
+                        "便携包程序配置 SHA-256 格式无效。");
+                }
 
                 var portableRoot = Path.GetDirectoryName(
                     portableManifestPath);
                 var executablePath = Path.Combine(
                     portableRoot,
                     PreviewExecutableName);
+                var configurationPath = Path.Combine(
+                    portableRoot,
+                    PreviewConfigurationName);
                 var installerPath = Path.Combine(
                     portableRoot,
                     PreviewInstallerName);
                 if (!File.Exists(executablePath) ||
+                    !File.Exists(configurationPath) ||
                     !File.Exists(installerPath))
                 {
                     throw new InvalidDataException(
-                        "更新包缺少主程序或安装脚本。");
+                        "更新包缺少主程序、程序配置或安装脚本。");
                 }
                 if (File.Exists(Path.Combine(
                     portableRoot,
@@ -372,6 +399,13 @@ namespace IiqWorksToolbox
                 {
                     throw new InvalidDataException(
                         "更新包内主程序 SHA-256 校验失败。");
+                }
+                if (!FixedTimeEquals(
+                    ComputeSha256(configurationPath),
+                    configurationHash))
+                {
+                    throw new InvalidDataException(
+                        "更新包内程序配置 SHA-256 校验失败。");
                 }
                 Version manifestVersion;
                 Version executableFileVersion;
@@ -402,6 +436,8 @@ namespace IiqWorksToolbox
                     PackageRoot = portableRoot,
                     ExecutablePath = executablePath,
                     ExecutableSha256 = NormalizeHash(executableHash),
+                    ConfigurationPath = configurationPath,
+                    ConfigurationSha256 = NormalizeHash(configurationHash),
                     InstallerPath = installerPath,
                     Message = "版本 " + manifest.Version +
                         " 已下载并通过完整性校验。",
@@ -426,6 +462,7 @@ namespace IiqWorksToolbox
                 !download.Success ||
                 string.IsNullOrWhiteSpace(download.PackageRoot) ||
                 !File.Exists(download.ExecutablePath) ||
+                !File.Exists(download.ConfigurationPath) ||
                 !File.Exists(download.InstallerPath))
             {
                 message = "没有可安装且已经校验的更新包。";
@@ -440,12 +477,19 @@ namespace IiqWorksToolbox
                 var sourceExecutable = EnsureChildPath(
                     packageRoot,
                     download.ExecutablePath);
+                var sourceConfiguration = EnsureChildPath(
+                    packageRoot,
+                    download.ConfigurationPath);
                 var previewInstaller = EnsureChildPath(
                     packageRoot,
                     download.InstallerPath);
                 if (!string.Equals(
                         Path.GetFileName(sourceExecutable),
                         PreviewExecutableName,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(
+                        Path.GetFileName(sourceConfiguration),
+                        PreviewConfigurationName,
                         StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(
                         Path.GetFileName(previewInstaller),
@@ -457,6 +501,8 @@ namespace IiqWorksToolbox
                 }
                 var expectedExecutableHash = NormalizeHash(
                     download.ExecutableSha256);
+                var expectedConfigurationHash = NormalizeHash(
+                    download.ConfigurationSha256);
                 if (expectedExecutableHash.Length != 64 ||
                     !FixedTimeEquals(
                         ComputeSha256(sourceExecutable),
@@ -465,6 +511,14 @@ namespace IiqWorksToolbox
                     throw new InvalidDataException(
                         "已验证的 V2 Preview 缓存程序发生变化，已拒绝安装。");
                 }
+                if (expectedConfigurationHash.Length != 64 ||
+                    !FixedTimeEquals(
+                        ComputeSha256(sourceConfiguration),
+                        expectedConfigurationHash))
+                {
+                    throw new InvalidDataException(
+                        "已验证的 V2 Preview 缓存程序配置发生变化，已拒绝安装。");
+                }
                 var currentExecutable = Process.GetCurrentProcess()
                     .MainModule
                     .FileName;
@@ -472,6 +526,9 @@ namespace IiqWorksToolbox
                 var targetExecutable = Path.Combine(
                     installRoot,
                     PreviewExecutableName);
+                var targetConfiguration = Path.Combine(
+                    installRoot,
+                    PreviewConfigurationName);
 
                 var scriptPath = EnsureChildPath(
                     updateRoot,
@@ -496,10 +553,16 @@ namespace IiqWorksToolbox
                     "-File " + QuotePowerShellArgument(scriptPath),
                     "-SourceExecutable " +
                         QuotePowerShellArgument(sourceExecutable),
+                    "-SourceConfig " +
+                        QuotePowerShellArgument(sourceConfiguration),
                     "-TargetExecutable " +
                         QuotePowerShellArgument(targetExecutable),
+                    "-TargetConfig " +
+                        QuotePowerShellArgument(targetConfiguration),
                     "-ExpectedSha256 " +
                         QuotePowerShellArgument(expectedExecutableHash),
+                    "-ExpectedConfigSha256 " +
+                        QuotePowerShellArgument(expectedConfigurationHash),
                     "-WaitForPid " +
                         Process.GetCurrentProcess().Id.ToString(
                             CultureInfo.InvariantCulture),
@@ -794,8 +857,11 @@ namespace IiqWorksToolbox
 @"[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string] $SourceExecutable,
+    [Parameter(Mandatory = $true)][string] $SourceConfig,
     [Parameter(Mandatory = $true)][string] $TargetExecutable,
+    [Parameter(Mandatory = $true)][string] $TargetConfig,
     [Parameter(Mandatory = $true)][string] $ExpectedSha256,
+    [Parameter(Mandatory = $true)][string] $ExpectedConfigSha256,
     [Parameter(Mandatory = $true)][int] $WaitForPid,
     [Parameter(Mandatory = $true)][string] $PreviousExecutable,
     [Parameter(Mandatory = $true)][string] $LogPath,
@@ -806,10 +872,16 @@ $ErrorActionPreference = 'Stop'
 $operationId = [Guid]::NewGuid().ToString('N')
 $backup = $TargetExecutable + '.rollback.' + $operationId
 $staged = $TargetExecutable + '.new.' + $operationId
+$configBackup = $TargetConfig + '.rollback.' + $operationId
+$configStaged = $TargetConfig + '.new.' + $operationId
 $hadExistingTarget = Test-Path -LiteralPath $TargetExecutable -PathType Leaf
+$hadExistingConfig = Test-Path -LiteralPath $TargetConfig -PathType Leaf
 $backupCreated = $false
+$configBackupCreated = $false
 $replacementStarted = $false
+$configReplacementStarted = $false
 $previousHash = $null
+$previousConfigHash = $null
 try {
     Wait-Process -Id $WaitForPid -Timeout 90 -ErrorAction SilentlyContinue
     if (Get-Process -Id $WaitForPid -ErrorAction SilentlyContinue) {
@@ -818,10 +890,24 @@ try {
     if (-not (Test-Path -LiteralPath $SourceExecutable -PathType Leaf)) {
         throw ('The verified preview executable is missing: ' + $SourceExecutable)
     }
+    if (-not (Test-Path -LiteralPath $SourceConfig -PathType Leaf)) {
+        throw ('The verified preview configuration is missing: ' + $SourceConfig)
+    }
+    if ([IO.Path]::GetFullPath($SourceConfig) -ne
+        [IO.Path]::GetFullPath($SourceExecutable + '.config') -or
+        [IO.Path]::GetFullPath($TargetConfig) -ne
+        [IO.Path]::GetFullPath($TargetExecutable + '.config')) {
+        throw 'The V2 Preview executable/configuration pairing is invalid.'
+    }
     $sourceHash = (Get-FileHash `
         -LiteralPath $SourceExecutable -Algorithm SHA256).Hash
     if ($sourceHash -ne $ExpectedSha256) {
         throw 'The cached V2 Preview executable changed after verification.'
+    }
+    $sourceConfigHash = (Get-FileHash `
+        -LiteralPath $SourceConfig -Algorithm SHA256).Hash
+    if ($sourceConfigHash -ne $ExpectedConfigSha256) {
+        throw 'The cached V2 Preview configuration changed after verification.'
     }
     New-Item -ItemType Directory `
         -Path (Split-Path -Parent $TargetExecutable) -Force | Out-Null
@@ -836,11 +922,33 @@ try {
         }
         $backupCreated = $true
     }
+    if ($hadExistingConfig) {
+        $previousConfigHash = (Get-FileHash `
+            -LiteralPath $TargetConfig -Algorithm SHA256).Hash
+        Copy-Item -LiteralPath $TargetConfig `
+            -Destination $configBackup -Force
+        $configBackupHash = (Get-FileHash `
+            -LiteralPath $configBackup -Algorithm SHA256).Hash
+        if ($configBackupHash -ne $previousConfigHash) {
+            throw 'The V2 Preview configuration rollback backup failed SHA-256 validation.'
+        }
+        $configBackupCreated = $true
+    }
     Copy-Item -LiteralPath $SourceExecutable -Destination $staged -Force
     $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
     if ($stagedHash -ne $ExpectedSha256) {
         throw 'The staged V2 Preview executable failed SHA-256 validation.'
     }
+    Copy-Item -LiteralPath $SourceConfig `
+        -Destination $configStaged -Force
+    $configStagedHash = (Get-FileHash `
+        -LiteralPath $configStaged -Algorithm SHA256).Hash
+    if ($configStagedHash -ne $ExpectedConfigSha256) {
+        throw 'The staged V2 Preview configuration failed SHA-256 validation.'
+    }
+
+    $configReplacementStarted = $true
+    Move-Item -LiteralPath $configStaged -Destination $TargetConfig -Force
     $replacementStarted = $true
     Move-Item -LiteralPath $staged -Destination $TargetExecutable -Force
     if ($ForcePostReplaceFailure) {
@@ -851,6 +959,11 @@ try {
     if ($installedHash -ne $ExpectedSha256) {
         throw 'The installed V2 Preview executable failed SHA-256 validation.'
     }
+    $installedConfigHash = (Get-FileHash `
+        -LiteralPath $TargetConfig -Algorithm SHA256).Hash
+    if ($installedConfigHash -ne $ExpectedConfigSha256) {
+        throw 'The installed V2 Preview configuration failed SHA-256 validation.'
+    }
     Add-Content -LiteralPath $LogPath `
         -Value ((Get-Date).ToString('o') + ' V2 Preview update installed.')
     if (-not $SkipRestart) {
@@ -860,12 +973,18 @@ try {
     exit 0
 } catch {
     $failure = $_.Exception.Message
-    $rollbackFailure = $null
-    try {
-        if (Test-Path -LiteralPath $staged -PathType Leaf) {
-            Remove-Item -LiteralPath $staged -Force
+    $rollbackErrors = @()
+    foreach ($pending in @($staged, $configStaged)) {
+        try {
+            if (Test-Path -LiteralPath $pending -PathType Leaf) {
+                Remove-Item -LiteralPath $pending -Force
+            }
+        } catch {
+            $rollbackErrors += 'staging cleanup: ' + $_.Exception.Message
         }
-        if ($replacementStarted) {
+    }
+    if ($replacementStarted) {
+        try {
             if ($backupCreated) {
                 Copy-Item -LiteralPath $backup `
                     -Destination $TargetExecutable -Force
@@ -884,19 +1003,54 @@ try {
             } else {
                 throw 'No verified rollback backup is available.'
             }
+        } catch {
+            $rollbackErrors += 'executable: ' + $_.Exception.Message
         }
-    } catch {
-        $rollbackFailure = $_.Exception.Message
+    }
+    if ($configReplacementStarted) {
+        try {
+            if ($configBackupCreated) {
+                Copy-Item -LiteralPath $configBackup `
+                    -Destination $TargetConfig -Force
+                $restoredConfigHash = (Get-FileHash `
+                    -LiteralPath $TargetConfig -Algorithm SHA256).Hash
+                if ($restoredConfigHash -ne $previousConfigHash) {
+                    throw 'The restored V2 Preview configuration hash is invalid.'
+                }
+            } elseif (-not $hadExistingConfig) {
+                if (Test-Path -LiteralPath $TargetConfig -PathType Leaf) {
+                    Remove-Item -LiteralPath $TargetConfig -Force
+                }
+                if (Test-Path -LiteralPath $TargetConfig -PathType Leaf) {
+                    throw 'The failed V2 Preview configuration could not be removed.'
+                }
+            } else {
+                throw 'No verified configuration rollback backup is available.'
+            }
+        } catch {
+            $rollbackErrors += 'configuration: ' + $_.Exception.Message
+        }
+    }
+    if ($rollbackErrors.Count -eq 0) {
+        foreach ($currentBackup in @($backup, $configBackup)) {
+            try {
+                if (Test-Path -LiteralPath $currentBackup -PathType Leaf) {
+                    Remove-Item -LiteralPath $currentBackup -Force
+                }
+            } catch {
+                $rollbackErrors += 'backup cleanup: ' + $_.Exception.Message
+            }
+        }
     }
     $logMessage = (Get-Date).ToString('o') + ' update failed: ' + $failure
-    if (-not [string]::IsNullOrWhiteSpace($rollbackFailure)) {
-        $logMessage += '; rollback failed: ' + $rollbackFailure
+    if ($rollbackErrors.Count -gt 0) {
+        $logMessage += '; rollback failed: ' + ($rollbackErrors -join '; ')
     }
     try {
         Add-Content -LiteralPath $LogPath -Value $logMessage
     } catch {
     }
-    if ([string]::IsNullOrWhiteSpace($rollbackFailure) -and
+    if ($rollbackErrors.Count -eq 0 -and
         -not $SkipRestart -and
         (Test-Path -LiteralPath $PreviousExecutable -PathType Leaf)) {
         Start-Process -FilePath $PreviousExecutable `

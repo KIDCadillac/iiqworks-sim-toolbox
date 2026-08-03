@@ -277,12 +277,15 @@ try {
 
     $packageExecutable = Join-Path $resolvedPackageRoot `
         'IiqWorksToolbox-V2-Preview.exe'
+    $packageConfig = Join-Path $resolvedPackageRoot `
+        'IiqWorksToolbox-V2-Preview.exe.config'
     $packageInstall = Join-Path $resolvedPackageRoot `
         'Install-V2-Preview.ps1'
     $packageUninstall = Join-Path $resolvedPackageRoot `
         'Uninstall-V2-Preview.ps1'
     foreach ($required in @(
         $packageExecutable,
+        $packageConfig,
         $packageInstall,
         $packageUninstall
     )) {
@@ -311,6 +314,25 @@ try {
     ).Hash
     if ($packageHash -ne $manifest.executableSha256) {
         throw 'Package executable hash does not match preview manifest.'
+    }
+    $configEntries = @(
+        $manifestFiles |
+            Where-Object {
+                [string] $_.name -eq
+                    'IiqWorksToolbox-V2-Preview.exe.config'
+            }
+    )
+    $packageConfigHash = (
+        Get-FileHash -LiteralPath $packageConfig -Algorithm SHA256
+    ).Hash
+    if ($manifest.configurationFileName -ne
+            'IiqWorksToolbox-V2-Preview.exe.config' -or
+        $manifest.configurationSha256 -ne $packageConfigHash -or
+        $configEntries.Count -ne 1 -or
+        [long] $configEntries[0].length -ne
+            (Get-Item -LiteralPath $packageConfig).Length -or
+        [string] $configEntries[0].sha256 -ne $packageConfigHash) {
+        throw 'Package config metadata does not match preview manifest.'
     }
 
     $stableNestedRoot = Join-Path (
@@ -354,10 +376,13 @@ try {
 
     $installedExecutable = Join-Path $v2Root `
         'IiqWorksToolbox-V2-Preview.exe'
+    $installedConfig = Join-Path $v2Root `
+        'IiqWorksToolbox-V2-Preview.exe.config'
     $installedUninstaller = Join-Path $v2Root `
         'Uninstall-V2-Preview.ps1'
     foreach ($required in @(
         $installedExecutable,
+        $installedConfig,
         $installedUninstaller,
         (Join-Path $v2Root 'manifest.json')
     )) {
@@ -368,6 +393,10 @@ try {
     if ((Get-FileHash -LiteralPath $installedExecutable `
         -Algorithm SHA256).Hash -ne $packageHash) {
         throw 'Installed V2 Preview executable hash changed.'
+    }
+    if ((Get-FileHash -LiteralPath $installedConfig `
+        -Algorithm SHA256).Hash -ne $packageConfigHash) {
+        throw 'Installed V2 Preview config hash changed.'
     }
 
     $previewShortcutName = 'iiQWorks ' + (
@@ -408,6 +437,16 @@ try {
         'owned-preview-staging',
         [Text.Encoding]::UTF8
     )
+    [IO.File]::WriteAllText(
+        $installedConfig + '.rollback',
+        'owned-preview-config-rollback',
+        [Text.Encoding]::UTF8
+    )
+    [IO.File]::WriteAllText(
+        $installedConfig + '.new',
+        'owned-preview-config-staging',
+        [Text.Encoding]::UTF8
+    )
 
     & $packageUninstall `
         -InstallRootOverride $v2Root `
@@ -417,7 +456,10 @@ try {
     foreach ($ownedExecutable in @(
         $installedExecutable,
         ($installedExecutable + '.rollback'),
-        ($installedExecutable + '.new')
+        ($installedExecutable + '.new'),
+        $installedConfig,
+        ($installedConfig + '.rollback'),
+        ($installedConfig + '.new')
     )) {
         if (Test-Path -LiteralPath $ownedExecutable -PathType Leaf) {
             throw "V2 Preview uninstall left an executable: $ownedExecutable"
@@ -465,24 +507,31 @@ try {
     New-Item -ItemType Directory -Path $updateApplyRoot -Force |
         Out-Null
     $updateSource = Join-Path $updateApplyRoot 'verified-preview.exe'
+    $updateSourceConfig = Join-Path $updateApplyRoot `
+        'verified-preview.exe.config'
     $updateTarget = Join-Path $updateApplyRoot `
         'IiqWorksToolbox-V2-Preview.exe'
+    $updateTargetConfig = $updateTarget + '.config'
     $updateLog = Join-Path $updateApplyRoot 'apply-update.log'
     $oldBytes = [Text.Encoding]::UTF8.GetBytes('old-preview-build')
     $newBytes = [Text.Encoding]::UTF8.GetBytes('new-preview-build')
+    $oldConfigBytes = [Text.Encoding]::UTF8.GetBytes(
+        '<configuration><old /></configuration>'
+    )
+    $newConfigBytes = [Text.Encoding]::UTF8.GetBytes(
+        '<configuration><new /></configuration>'
+    )
     [IO.File]::WriteAllBytes($updateSource, $newBytes)
+    [IO.File]::WriteAllBytes($updateSourceConfig, $newConfigBytes)
     [IO.File]::WriteAllBytes($updateTarget, $oldBytes)
+    [IO.File]::WriteAllBytes($updateTargetConfig, $oldConfigBytes)
     $oldHash = (Get-FileHash -LiteralPath $updateTarget `
         -Algorithm SHA256).Hash
     $newHash = (Get-FileHash -LiteralPath $updateSource `
         -Algorithm SHA256).Hash
-    $staleRollback = $updateTarget + '.rollback.stale'
-    [IO.File]::WriteAllText(
-        $staleRollback,
-        'unrelated-stale-rollback',
-        [Text.Encoding]::UTF8
-    )
-    $staleRollbackHash = (Get-FileHash -LiteralPath $staleRollback `
+    $oldConfigHash = (Get-FileHash -LiteralPath $updateTargetConfig `
+        -Algorithm SHA256).Hash
+    $newConfigHash = (Get-FileHash -LiteralPath $updateSourceConfig `
         -Algorithm SHA256).Hash
 
     & powershell.exe -NoProfile -ExecutionPolicy Bypass `
@@ -490,6 +539,9 @@ try {
         -SourceExecutable $updateSource `
         -TargetExecutable $updateTarget `
         -ExpectedSha256 $newHash `
+        -SourceConfig $updateSourceConfig `
+        -TargetConfig $updateTargetConfig `
+        -ExpectedConfigSha256 $newConfigHash `
         -WaitForPid ([int]::MaxValue) `
         -PreviousExecutable $updateTarget `
         -LogPath $updateLog `
@@ -503,21 +555,39 @@ try {
                     -eq $oldHash
             }
     )
+    $verifiedConfigBackups = @(
+        Get-ChildItem -LiteralPath $updateApplyRoot `
+            -Filter 'IiqWorksToolbox-V2-Preview.exe.config.rollback.*' `
+            -File |
+            Where-Object {
+                (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash `
+                    -eq $oldConfigHash
+            }
+    )
     if ($LASTEXITCODE -ne 0 -or
         (Get-FileHash -LiteralPath $updateTarget -Algorithm SHA256).Hash `
             -ne $newHash -or
+        (Get-FileHash -LiteralPath $updateTargetConfig -Algorithm SHA256).Hash `
+            -ne $newConfigHash -or
         $verifiedBackups.Count -ne 1 -or
-        (Get-FileHash -LiteralPath $staleRollback -Algorithm SHA256).Hash `
-            -ne $staleRollbackHash) {
+        $verifiedConfigBackups.Count -ne 1 -or
+        @(Get-ChildItem -LiteralPath $updateApplyRoot `
+            -Filter '*.new.*' -File).Count -ne 0) {
         throw 'V2 Preview update apply success path failed.'
     }
 
+    @($verifiedBackups) + @($verifiedConfigBackups) |
+        Remove-Item -Force
     [IO.File]::WriteAllBytes($updateTarget, $oldBytes)
+    [IO.File]::WriteAllBytes($updateTargetConfig, $oldConfigBytes)
     & powershell.exe -NoProfile -ExecutionPolicy Bypass `
         -File $updateApplyScript `
         -SourceExecutable $updateSource `
         -TargetExecutable $updateTarget `
         -ExpectedSha256 $newHash `
+        -SourceConfig $updateSourceConfig `
+        -TargetConfig $updateTargetConfig `
+        -ExpectedConfigSha256 $newConfigHash `
         -WaitForPid ([int]::MaxValue) `
         -PreviousExecutable $updateTarget `
         -LogPath $updateLog `
@@ -527,11 +597,14 @@ try {
     if ($rollbackExitCode -eq 0 -or
         (Get-FileHash -LiteralPath $updateTarget -Algorithm SHA256).Hash `
             -ne $oldHash -or
+        (Get-FileHash -LiteralPath $updateTargetConfig -Algorithm SHA256).Hash `
+            -ne $oldConfigHash -or
         @(Get-ChildItem -LiteralPath $updateApplyRoot `
-            -Filter 'IiqWorksToolbox-V2-Preview.exe.new.*' `
+            -Filter '*.new.*' `
             -File).Count -ne 0 -or
-        (Get-FileHash -LiteralPath $staleRollback -Algorithm SHA256).Hash `
-            -ne $staleRollbackHash) {
+        @(Get-ChildItem -LiteralPath $updateApplyRoot `
+            -Filter '*.rollback.*' `
+            -File).Count -ne 0) {
         throw 'V2 Preview update apply rollback path failed.'
     }
     $global:LASTEXITCODE = 0
@@ -540,12 +613,14 @@ try {
         Channel = $manifest.channel
         Version = $manifest.version
         ExecutableSha256 = $packageHash
+        ConfigSha256 = $packageConfigHash
         V1StableHashPreserved = $true
         StableNestedRootRejected = $true
         InstallVerified = $true
+        ConfigInstallVerified = $true
         ShortcutIsolationVerified = $true
         UninstallVerified = $true
-        UpdateApplyRollbackVerified = $true
+        UpdateExeAndConfigRollbackVerified = $true
         FinalZipVerified = $null -ne $resolvedPackageZip
         ZipSha256 = if ($null -eq $resolvedPackageZip) {
             $null

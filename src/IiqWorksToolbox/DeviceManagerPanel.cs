@@ -150,110 +150,196 @@ namespace IiqWorksToolbox
             };
 
             var connectionCard = NewPanel(ToolboxTheme.Card);
-            connectionCard.Padding = new Padding(20, 10, 20, 10);
+            connectionCard.Padding = new Padding(0);
             root.Controls.Add(connectionCard, 0, 1);
+
+            var connectionLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 5,
+                Padding = new Padding(20, 8, 20, 8),
+                Margin = new Padding(0),
+            };
+            connectionLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            connectionLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 26F));
+            connectionLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 40F));
+            connectionLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 40F));
+            connectionLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 28F));
+            connectionLayout.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            connectionCard.Controls.Add(connectionLayout);
 
             var connectionTitle = NewLabel(
                 "目标设备连接",
                 9.2F,
                 FontStyle.Bold,
                 ToolboxTheme.Text);
-            connectionTitle.Location = new Point(20, 10);
-            connectionTitle.AutoSize = true;
-            connectionCard.Controls.Add(connectionTitle);
+            connectionTitle.Dock = DockStyle.Fill;
+            connectionTitle.TextAlign = ContentAlignment.MiddleLeft;
+            connectionLayout.Controls.Add(connectionTitle, 0, 0);
+
+            var targetRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 6,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            targetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 60F));
+            targetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 35F));
+            targetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 112F));
+            targetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 60F));
+            targetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 65F));
+            targetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 112F));
+            connectionLayout.Controls.Add(targetRow, 0, 1);
+
+            var addressLabel = NewFieldLabel("地址", Point.Empty);
+            addressLabel.Dock = DockStyle.Fill;
+            addressLabel.TextAlign = ContentAlignment.MiddleLeft;
+            targetRow.Controls.Add(addressLabel, 0, 0);
 
             addressBox = NewSelectionCombo();
-            addressBox.Location = new Point(76, 38);
-            addressBox.Size = new Size(194, 30);
-            connectionCard.Controls.Add(addressBox);
-            connectionCard.Controls.Add(NewFieldLabel(
-                "地址",
-                new Point(20, 44)));
+            addressBox.Dock = DockStyle.Fill;
+            addressBox.Margin = new Padding(0, 4, 8, 4);
+            targetRow.Controls.Add(addressBox, 1, 0);
 
             discoverButton = NewButton("搜索设备", false);
-            discoverButton.Location = new Point(278, 37);
-            discoverButton.Size = new Size(112, 32);
+            discoverButton.Dock = DockStyle.Fill;
+            discoverButton.Margin = new Padding(0, 3, 8, 3);
             discoverButton.Click += delegate { DiscoverDevices(true); };
-            connectionCard.Controls.Add(discoverButton);
+            targetRow.Controls.Add(discoverButton, 2, 0);
+
+            var instanceLabel = NewFieldLabel("实例", Point.Empty);
+            instanceLabel.Dock = DockStyle.Fill;
+            instanceLabel.TextAlign = ContentAlignment.MiddleLeft;
+            targetRow.Controls.Add(instanceLabel, 3, 0);
 
             controllerInstanceBox = NewSelectionCombo();
-            controllerInstanceBox.Location = new Point(468, 38);
-            controllerInstanceBox.Size = new Size(320, 30);
-            connectionCard.Controls.Add(controllerInstanceBox);
-            connectionCard.Controls.Add(NewFieldLabel(
-                "实例",
-                new Point(410, 44)));
+            controllerInstanceBox.Dock = DockStyle.Fill;
+            controllerInstanceBox.Margin = new Padding(0, 4, 8, 4);
+            targetRow.Controls.Add(controllerInstanceBox, 4, 0);
 
             loadInstancesButton = NewButton("读取实例", false);
-            loadInstancesButton.Location = new Point(796, 37);
-            loadInstancesButton.Size = new Size(112, 32);
+            loadInstancesButton.Dock = DockStyle.Fill;
+            loadInstancesButton.Margin = new Padding(0, 3, 0, 3);
             loadInstancesButton.Click += async delegate
             {
                 await LoadInstancesAsync();
             };
-            connectionCard.Controls.Add(loadInstancesButton);
+            targetRow.Controls.Add(loadInstancesButton, 5, 0);
+
+            var credentialRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 5,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            credentialRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 60F));
+            credentialRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 38F));
+            credentialRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 86F));
+            credentialRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 62F));
+            credentialRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 112F));
+            connectionLayout.Controls.Add(credentialRow, 0, 2);
+
+            var usernameLabel = NewFieldLabel("用户名", Point.Empty);
+            usernameLabel.Dock = DockStyle.Fill;
+            usernameLabel.TextAlign = ContentAlignment.MiddleLeft;
+            credentialRow.Controls.Add(usernameLabel, 0, 0);
 
             usernameBox = NewUsernameCombo();
-            usernameBox.Location = new Point(76, 78);
-            usernameBox.Size = new Size(194, 30);
+            usernameBox.Dock = DockStyle.Fill;
+            usernameBox.Margin = new Padding(0, 4, 8, 4);
             PopulateUsernameCandidates(null);
-            connectionCard.Controls.Add(usernameBox);
-            connectionCard.Controls.Add(NewFieldLabel(
-                "用户名",
-                new Point(20, 84)));
+            credentialRow.Controls.Add(usernameBox, 1, 0);
+
+            var passwordLabel = NewFieldLabel("设备密码", Point.Empty);
+            passwordLabel.Dock = DockStyle.Fill;
+            passwordLabel.TextAlign = ContentAlignment.MiddleLeft;
+            credentialRow.Controls.Add(passwordLabel, 2, 0);
+
+            passwordBox = NewInput(string.Empty);
+            passwordBox.Dock = DockStyle.Fill;
+            passwordBox.Margin = new Padding(0, 4, 8, 4);
+            passwordBox.UseSystemPasswordChar = true;
+            credentialRow.Controls.Add(passwordBox, 3, 0);
 
             loadUsersButton = NewButton("验证登录", false);
-            loadUsersButton.Location = new Point(278, 77);
-            loadUsersButton.Size = new Size(112, 32);
+            loadUsersButton.Dock = DockStyle.Fill;
+            loadUsersButton.Margin = new Padding(0, 3, 0, 3);
             loadUsersButton.Click += async delegate
             {
                 await LoadUsersAsync();
             };
-            connectionCard.Controls.Add(loadUsersButton);
-
-            passwordBox = NewInput(string.Empty);
-            passwordBox.Location = new Point(490, 78);
-            passwordBox.Size = new Size(230, 30);
-            passwordBox.UseSystemPasswordChar = true;
-            connectionCard.Controls.Add(passwordBox);
-            connectionCard.Controls.Add(NewFieldLabel(
-                "设备密码",
-                new Point(410, 84)));
+            credentialRow.Controls.Add(loadUsersButton, 4, 0);
 
             connectionStepLabel = NewLabel(
                 "步骤：选择主机 → 读取并选择实例 → 输入用户名和密码 → 验证",
                 8.2F,
                 FontStyle.Bold,
                 ToolboxTheme.Accent);
-            connectionStepLabel.Location = new Point(20, 119);
-            connectionStepLabel.AutoSize = true;
-            connectionCard.Controls.Add(connectionStepLabel);
+            connectionStepLabel.Dock = DockStyle.Fill;
+            connectionStepLabel.AutoEllipsis = true;
+            connectionStepLabel.TextAlign = ContentAlignment.MiddleLeft;
+            connectionLayout.Controls.Add(connectionStepLabel, 0, 3);
+
+            var connectionFooter = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            connectionFooter.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 68F));
+            connectionFooter.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 32F));
+            connectionLayout.Controls.Add(connectionFooter, 0, 4);
 
             var connectionHint = NewLabel(
                 "组账号使用精确小写名（如 administrator / operator）；个体用户可手工输入；连接信息只保留在当前窗口内。",
                 8F,
                 FontStyle.Regular,
                 ToolboxTheme.Muted);
-            connectionHint.Location = new Point(20, 149);
-            connectionHint.AutoSize = true;
-            connectionCard.Controls.Add(connectionHint);
+            connectionHint.Dock = DockStyle.Fill;
+            connectionHint.AutoEllipsis = true;
+            connectionHint.TextAlign = ContentAlignment.MiddleLeft;
+            connectionHint.Margin = new Padding(0, 0, 8, 0);
+            connectionFooter.Controls.Add(connectionHint, 0, 0);
 
             pathLabel = NewLabel(
                 string.Empty,
                 8F,
                 FontStyle.Regular,
                 ToolboxTheme.Muted);
-            pathLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            pathLabel.Dock = DockStyle.Fill;
+            pathLabel.AutoEllipsis = true;
             pathLabel.TextAlign = ContentAlignment.MiddleRight;
-            pathLabel.Size = new Size(360, 24);
-            pathLabel.Location = new Point(620, 145);
-            connectionCard.Controls.Add(pathLabel);
-            connectionCard.Resize += delegate
-            {
-                pathLabel.Left = Math.Max(
-                    620,
-                    connectionCard.ClientSize.Width - pathLabel.Width - 20);
-            };
+            connectionFooter.Controls.Add(pathLabel, 1, 0);
 
             addressBox.SelectedIndexChanged += delegate
             {
@@ -437,79 +523,172 @@ namespace IiqWorksToolbox
             page.Controls.Add(layout);
 
             var formCard = NewPanel(ToolboxTheme.Card);
-            formCard.Padding = new Padding(20, 12, 20, 10);
+            formCard.Padding = new Padding(0);
             layout.Controls.Add(formCard, 0, 0);
+
+            var formLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 4,
+                Padding = new Padding(20, 9, 20, 8),
+                Margin = new Padding(0),
+            };
+            formLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            formLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 28F));
+            formLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 38F));
+            formLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 38F));
+            formLayout.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            formCard.Controls.Add(formLayout);
 
             var heading = NewLabel(
                 "创建、读取和下载诊断报告",
                 10F,
                 FontStyle.Bold,
                 ToolboxTheme.Text);
-            heading.Location = new Point(20, 10);
-            heading.AutoSize = true;
-            formCard.Controls.Add(heading);
+            heading.Dock = DockStyle.Fill;
+            heading.TextAlign = ContentAlignment.MiddleLeft;
+            formLayout.Controls.Add(heading, 0, 0);
+
+            var reportTargetRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 6,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            reportTargetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 72F));
+            reportTargetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 25F));
+            reportTargetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 86F));
+            reportTargetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 43F));
+            reportTargetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 72F));
+            reportTargetRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 32F));
+            formLayout.Controls.Add(reportTargetRow, 0, 1);
+
+            var storageLabel = NewFieldLabel("存储区", Point.Empty);
+            storageLabel.Dock = DockStyle.Fill;
+            storageLabel.TextAlign = ContentAlignment.MiddleLeft;
+            reportTargetRow.Controls.Add(storageLabel, 0, 0);
 
             storageBox = NewInput("KUKA-DATA");
-            storageBox.Location = new Point(112, 44);
-            storageBox.Size = new Size(176, 29);
-            formCard.Controls.Add(storageBox);
-            formCard.Controls.Add(NewFieldLabel(
-                "存储区",
-                new Point(20, 48)));
+            storageBox.Dock = DockStyle.Fill;
+            storageBox.Margin = new Padding(0, 4, 8, 4);
+            reportTargetRow.Controls.Add(storageBox, 1, 0);
+
+            var selectedInstanceLabel = NewFieldLabel(
+                "所选实例",
+                Point.Empty);
+            selectedInstanceLabel.Dock = DockStyle.Fill;
+            selectedInstanceLabel.TextAlign = ContentAlignment.MiddleLeft;
+            reportTargetRow.Controls.Add(selectedInstanceLabel, 2, 0);
 
             reportInstanceBox = NewInput(string.Empty);
-            reportInstanceBox.Location = new Point(410, 44);
-            reportInstanceBox.Size = new Size(250, 29);
+            reportInstanceBox.Dock = DockStyle.Fill;
+            reportInstanceBox.Margin = new Padding(0, 4, 8, 4);
             reportInstanceBox.ReadOnly = true;
-            formCard.Controls.Add(reportInstanceBox);
-            formCard.Controls.Add(NewFieldLabel(
-                "所选实例",
-                new Point(318, 48)));
+            reportTargetRow.Controls.Add(reportInstanceBox, 3, 0);
+
+            var reportNameLabel = NewFieldLabel("报告名", Point.Empty);
+            reportNameLabel.Dock = DockStyle.Fill;
+            reportNameLabel.TextAlign = ContentAlignment.MiddleLeft;
+            reportTargetRow.Controls.Add(reportNameLabel, 4, 0);
 
             reportNamesBox = NewInput(string.Empty);
-            reportNamesBox.Location = new Point(780, 44);
-            reportNamesBox.Size = new Size(230, 29);
-            formCard.Controls.Add(reportNamesBox);
-            formCard.Controls.Add(NewFieldLabel(
-                "报告名",
-                new Point(688, 48)));
+            reportNamesBox.Dock = DockStyle.Fill;
+            reportNamesBox.Margin = new Padding(0, 4, 0, 4);
+            reportTargetRow.Controls.Add(reportNamesBox, 5, 0);
+
+            var destinationRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 4,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            destinationRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 72F));
+            destinationRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            destinationRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 112F));
+            destinationRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 112F));
+            formLayout.Controls.Add(destinationRow, 0, 2);
+
+            var destinationLabel = NewFieldLabel("保存目录", Point.Empty);
+            destinationLabel.Dock = DockStyle.Fill;
+            destinationLabel.TextAlign = ContentAlignment.MiddleLeft;
+            destinationRow.Controls.Add(destinationLabel, 0, 0);
 
             destinationBox = NewInput(service.DefaultDownloadDirectory());
-            destinationBox.Location = new Point(112, 86);
-            destinationBox.Size = new Size(548, 29);
-            formCard.Controls.Add(destinationBox);
-            formCard.Controls.Add(NewFieldLabel(
-                "保存目录",
-                new Point(20, 90)));
+            destinationBox.Dock = DockStyle.Fill;
+            destinationBox.Margin = new Padding(0, 4, 8, 4);
+            destinationRow.Controls.Add(destinationBox, 1, 0);
 
             var browseButton = NewButton("选择目录", false);
-            browseButton.Location = new Point(670, 85);
-            browseButton.Size = new Size(102, 31);
+            browseButton.Dock = DockStyle.Fill;
+            browseButton.Margin = new Padding(0, 3, 8, 3);
             browseButton.Click += delegate { ChooseDestination(); };
-            formCard.Controls.Add(browseButton);
+            destinationRow.Controls.Add(browseButton, 2, 0);
 
             var openFolderButton = NewButton("打开目录", false);
-            openFolderButton.Location = new Point(782, 85);
-            openFolderButton.Size = new Size(102, 31);
+            openFolderButton.Dock = DockStyle.Fill;
+            openFolderButton.Margin = new Padding(0, 3, 0, 3);
             openFolderButton.Click += delegate { OpenDestination(); };
-            formCard.Controls.Add(openFolderButton);
+            destinationRow.Controls.Add(openFolderButton, 3, 0);
+
+            var reportOptionsRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            reportOptionsRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 150F));
+            reportOptionsRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 150F));
+            reportOptionsRow.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            formLayout.Controls.Add(reportOptionsRow, 0, 3);
 
             performanceLogsBox = NewCheckBox("包含性能日志");
-            performanceLogsBox.Location = new Point(20, 132);
-            formCard.Controls.Add(performanceLogsBox);
+            performanceLogsBox.Dock = DockStyle.Fill;
+            performanceLogsBox.Margin = new Padding(0);
+            reportOptionsRow.Controls.Add(performanceLogsBox, 0, 0);
 
             dumpsBox = NewCheckBox("包含转储文件");
-            dumpsBox.Location = new Point(166, 132);
-            formCard.Controls.Add(dumpsBox);
+            dumpsBox.Dock = DockStyle.Fill;
+            dumpsBox.Margin = new Padding(0);
+            reportOptionsRow.Controls.Add(dumpsBox, 1, 0);
 
             var hint = NewLabel(
                 "报告操作将在实例用户认证完成后接入；当前页不会创建或下载诊断包。",
                 8F,
                 FontStyle.Regular,
                 Color.FromArgb(245, 190, 67));
-            hint.Location = new Point(318, 133);
-            hint.AutoSize = true;
-            formCard.Controls.Add(hint);
+            hint.Dock = DockStyle.Fill;
+            hint.AutoEllipsis = true;
+            hint.TextAlign = ContentAlignment.MiddleRight;
+            reportOptionsRow.Controls.Add(hint, 2, 0);
 
             var actions = NewPanel(ToolboxTheme.Window);
             actions.Padding = new Padding(0, 5, 0, 5);
@@ -1645,7 +1824,7 @@ namespace IiqWorksToolbox
                 FontStyle.Regular,
                 ToolboxTheme.Muted);
             label.Location = location;
-            label.AutoSize = true;
+            label.AutoSize = false;
             return label;
         }
 

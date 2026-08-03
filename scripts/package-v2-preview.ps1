@@ -12,10 +12,14 @@ if (-not $SkipBuild) {
 
 $sourceExe = Join-Path $PSScriptRoot `
     '..\src\IiqWorksToolbox\bin\Release\IiqWorksToolbox.exe'
+$sourceConfig = $sourceExe + '.config'
 $templateRoot = Join-Path $PSScriptRoot `
     '..\packaging\IiqWorksToolbox.V2Preview'
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
     throw "Release executable was not found: $sourceExe"
+}
+if (-not (Test-Path -LiteralPath $sourceConfig -PathType Leaf)) {
+    throw "Release executable configuration was not found: $sourceConfig"
 }
 if (-not (Test-Path -LiteralPath $templateRoot -PathType Container)) {
     throw "V2 Preview template directory was not found: $templateRoot"
@@ -53,7 +57,9 @@ New-Item -ItemType Directory -Path $staging | Out-Null
 
 $packagedExecutable = Join-Path $staging `
     'IiqWorksToolbox-V2-Preview.exe'
+$packagedConfiguration = $packagedExecutable + '.config'
 Copy-Item -LiteralPath $sourceExe -Destination $packagedExecutable
+Copy-Item -LiteralPath $sourceConfig -Destination $packagedConfiguration
 foreach ($name in @(
     'Install-V2-Preview.ps1',
     'Uninstall-V2-Preview.ps1',
@@ -89,6 +95,10 @@ $manifest = [ordered] @{
     executableFileName = 'IiqWorksToolbox-V2-Preview.exe'
     executableSha256 = (
         Get-FileHash -LiteralPath $packagedExecutable -Algorithm SHA256
+    ).Hash
+    configurationFileName = 'IiqWorksToolbox-V2-Preview.exe.config'
+    configurationSha256 = (
+        Get-FileHash -LiteralPath $packagedConfiguration -Algorithm SHA256
     ).Hash
     files = @(
         Get-ChildItem -LiteralPath $staging -File |

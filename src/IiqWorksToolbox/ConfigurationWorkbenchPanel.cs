@@ -16,8 +16,11 @@ namespace IiqWorksToolbox
     /// </summary>
     internal sealed class ConfigurationWorkbenchPanel : UserControl
     {
-        private const string DragFormat =
-            "IiqWorksToolbox.ConfigurationResourceDragToken/1";
+        private const string CatalogDragFormat =
+            "IiqWorksToolbox.CatalogResourceDragToken/1";
+        private const string BoundPackageDragFormat =
+            "IiqWorksToolbox.BoundPackageDragToken/1";
+        private const int ActionRailWidth = 104;
 
         private readonly ToolboxService service;
         private readonly Action requestRepositoryRefresh;
@@ -31,7 +34,10 @@ namespace IiqWorksToolbox
         private readonly Action showFullOnlineRepository;
         private readonly Action<bool> setExternalBusy;
 
-        private readonly SplitContainer workspaceSplit;
+        private readonly TableLayoutPanel workspaceLayout;
+        private readonly Control configurationPane;
+        private readonly Control removalPane;
+        private readonly Control repositoryPane;
         private readonly ComboBox profileBox;
         private readonly Label activeProfileMarker;
         private readonly Label profileSummary;
@@ -107,6 +113,11 @@ namespace IiqWorksToolbox
         private bool installProgressIndeterminate;
         private int installProgressPercent;
         private int installProgressOffset;
+        private Control dragCandidateOwner;
+        private ResourceCatalogItem dragCandidateResource;
+        private DragDropEffects dragCandidateEffects;
+        private string dragCandidateFormat;
+        private Point dragCandidateStart;
 
         internal ConfigurationWorkbenchPanel(
             ToolboxService service,
@@ -146,22 +157,25 @@ namespace IiqWorksToolbox
                 8.5F,
                 FontStyle.Regular);
 
-            workspaceSplit = new SplitContainer
+            workspaceLayout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Orientation = Orientation.Vertical,
-                IsSplitterFixed = true,
-                SplitterWidth = 8,
+                ColumnCount = 3,
+                RowCount = 1,
                 Size = new Size(1000, 680),
-                Panel1MinSize = 360,
-                Panel2MinSize = 430,
                 BackColor = ToolboxTheme.Window,
             };
-            workspaceSplit.Panel1.BackColor = ToolboxTheme.Window;
-            workspaceSplit.Panel2.BackColor = ToolboxTheme.Window;
-            Controls.Add(workspaceSplit);
+            workspaceLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 44F));
+            workspaceLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, ActionRailWidth));
+            workspaceLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 56F));
+            workspaceLayout.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            Controls.Add(workspaceLayout);
 
-            var left = BuildConfigurationPane(
+            configurationPane = BuildConfigurationPane(
                 out profileBox,
                 out activeProfileMarker,
                 out profileSummary,
@@ -173,15 +187,19 @@ namespace IiqWorksToolbox
                 out packageGrid,
                 out addDropZone,
                 out addDropLabel,
-                out removeDropZone,
-                out removeDropLabel,
                 out installProgressHost,
                 out installProgressText,
                 out installProgressTrack,
-                out installProgressFill,
+                out installProgressFill);
+            configurationPane.Margin = new Padding(0, 0, 4, 0);
+            workspaceLayout.Controls.Add(configurationPane, 0, 0);
+
+            removalPane = BuildRemovalPane(
+                out removeDropZone,
+                out removeDropLabel,
                 out removePackageButton);
-            workspaceSplit.Panel1.Padding = new Padding(0, 0, 4, 0);
-            workspaceSplit.Panel1.Controls.Add(left);
+            removalPane.Margin = new Padding(4, 0, 4, 0);
+            workspaceLayout.Controls.Add(removalPane, 1, 0);
 
             installProgressTimer = new System.Windows.Forms.Timer
             {
@@ -196,7 +214,7 @@ namespace IiqWorksToolbox
                 LayoutInstallProgress();
             };
 
-            var right = BuildRepositoryPane(
+            repositoryPane = BuildRepositoryPane(
                 out localSourceButton,
                 out onlineSourceButton,
                 out localPage,
@@ -215,12 +233,10 @@ namespace IiqWorksToolbox
                 out onlineVersionBox,
                 out onlineDownloadButton,
                 out importDownloadedButton);
-            workspaceSplit.Panel2.Padding = new Padding(4, 0, 0, 0);
-            workspaceSplit.Panel2.Controls.Add(right);
+            repositoryPane.Margin = new Padding(4, 0, 0, 0);
+            workspaceLayout.Controls.Add(repositoryPane, 2, 0);
 
             WireEvents();
-            Resize += delegate { ApplySplitRatio(); };
-            ApplySplitRatio();
             SelectSource(ResourceCatalogSource.Local);
             UpdateControlState();
         }
@@ -429,10 +445,13 @@ namespace IiqWorksToolbox
         {
             get
             {
-                return workspaceSplit.Orientation == Orientation.Vertical &&
-                    workspaceSplit.Panel1.Visible &&
-                    workspaceSplit.Panel2.Visible &&
-                    workspaceSplit.SplitterDistance > 0;
+                return workspaceLayout.ColumnCount == 3 &&
+                    configurationPane.Visible &&
+                    removalPane.Visible &&
+                    repositoryPane.Visible &&
+                    configurationPane.Width > 0 &&
+                    removalPane.Width > 0 &&
+                    repositoryPane.Width > 0;
             }
         }
 
@@ -442,10 +461,9 @@ namespace IiqWorksToolbox
             {
                 var available = Math.Max(
                     1,
-                    workspaceSplit.ClientSize.Width -
-                        workspaceSplit.SplitterWidth);
+                    configurationPane.Width + repositoryPane.Width);
                 return (int)Math.Round(
-                    workspaceSplit.SplitterDistance * 100D / available);
+                    configurationPane.Width * 100D / available);
             }
         }
 
@@ -453,33 +471,88 @@ namespace IiqWorksToolbox
         {
             get
             {
-                var available = workspaceSplit.ClientSize.Width -
-                    workspaceSplit.SplitterWidth;
-                var distance = workspaceSplit.SplitterDistance;
-                if (available <= 1 || distance <= 0 || distance >= available)
+                if (!HorizontalLayoutReadyForProbe)
                 {
                     return false;
                 }
+                var available = configurationPane.Width +
+                    repositoryPane.Width;
+                var expected = (int)Math.Round(available * 0.44D);
+                return Math.Abs(configurationPane.Width - expected) <= 2 &&
+                    removalPane.Width == ActionRailWidth -
+                        removalPane.Margin.Horizontal;
+            }
+        }
 
-                var combinedMinimum = workspaceSplit.Panel1MinSize +
-                    workspaceSplit.Panel2MinSize;
-                if (available < combinedMinimum)
-                {
-                    // A headless or very small display can constrain the form
-                    // below both pane minimums. Keep the horizontal workbench
-                    // usable instead of treating the unavoidable ratio shift
-                    // as a failure.
-                    var minimumVisibleWidth = Math.Max(1, available / 4);
-                    return distance >= minimumVisibleWidth &&
-                        available - distance >= minimumVisibleWidth;
-                }
+        internal bool TrashBetweenPanesForProbe
+        {
+            get
+            {
+                return configurationPane.Right <= removalPane.Left &&
+                    removalPane.Right <= repositoryPane.Left;
+            }
+        }
 
-                var expected = Math.Max(
-                    workspaceSplit.Panel1MinSize,
-                    Math.Min(
-                        available - workspaceSplit.Panel2MinSize,
-                        (int)Math.Round(available * 0.44D)));
-                return Math.Abs(distance - expected) <= 1;
+        internal bool SourceButtonsEqualForProbe
+        {
+            get
+            {
+                return Math.Abs(
+                        localSourceButton.Width -
+                        onlineSourceButton.Width) <= 1 &&
+                    localSourceButton.Height == onlineSourceButton.Height &&
+                    localSourceButton.Top == onlineSourceButton.Top;
+            }
+        }
+
+        internal bool DragThresholdConfiguredForProbe
+        {
+            get
+            {
+                return localGrid != null && packageGrid != null &&
+                    !string.Equals(
+                        CatalogDragFormat,
+                        BoundPackageDragFormat,
+                        StringComparison.Ordinal);
+            }
+        }
+
+        internal bool TrashAcceptsBoundPackageForProbe
+        {
+            get
+            {
+                var resource = interactionSnapshot.Resources.FirstOrDefault(
+                    item => item.IsBoundToActiveConfiguration);
+                return EvaluateTrashFormatForProbe(
+                    resource,
+                    BoundPackageDragFormat,
+                    false) == DragDropEffects.Move;
+            }
+        }
+
+        internal bool TrashRejectsCatalogResourceForProbe
+        {
+            get
+            {
+                var resource = interactionSnapshot.Resources.FirstOrDefault(
+                    item => item.IsBoundToActiveConfiguration);
+                return EvaluateTrashFormatForProbe(
+                    resource,
+                    CatalogDragFormat,
+                    false) == DragDropEffects.None;
+            }
+        }
+
+        internal bool TrashRejectsStalePackageForProbe
+        {
+            get
+            {
+                var resource = interactionSnapshot.Resources.FirstOrDefault(
+                    item => item.IsBoundToActiveConfiguration);
+                return EvaluateTrashFormatForProbe(
+                    resource,
+                    BoundPackageDragFormat,
+                    true) == DragDropEffects.None;
             }
         }
 
@@ -543,6 +616,35 @@ namespace IiqWorksToolbox
             }
             SelectSource(source);
             return selectedSource == source;
+        }
+
+        private DragDropEffects EvaluateTrashFormatForProbe(
+            ResourceCatalogItem resource,
+            string format,
+            bool stale)
+        {
+            if (resource == null)
+            {
+                return DragDropEffects.None;
+            }
+            var token = ConfigurationResourceDragToken.FromSnapshot(
+                interactionSnapshot,
+                resource);
+            if (stale)
+            {
+                token = new ConfigurationResourceDragToken(
+                    token.ResourceId,
+                    token.Revision + "-stale");
+            }
+            var data = new DataObject();
+            data.SetData(format, false, token);
+            var parsed = ReadDragToken(data, BoundPackageDragFormat);
+            var decision = ConfigurationWorkbenchPolicy.EvaluateRemove(
+                interactionSnapshot,
+                parsed);
+            return decision.Allowed
+                ? DragDropEffects.Move
+                : DragDropEffects.None;
         }
 
         internal ConfigurationResourceDragToken CreateDragTokenForPreview(
@@ -644,20 +746,17 @@ namespace IiqWorksToolbox
             out DataGridView packages,
             out Panel addZone,
             out Label addLabel,
-            out Panel removeZone,
-            out Label removeLabel,
             out Panel progressHost,
             out Label progressText,
             out Panel progressTrack,
-            out Panel progressFill,
-            out Button removeButton)
+            out Panel progressFill)
         {
             var root = NewCard();
             var layout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 8,
+                RowCount = 6,
                 BackColor = Color.Transparent,
                 Padding = new Padding(16, 14, 16, 14),
             };
@@ -668,8 +767,6 @@ namespace IiqWorksToolbox
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
             root.Controls.Add(layout);
 
             var heading = NewHeading(
@@ -688,9 +785,9 @@ namespace IiqWorksToolbox
             selectorRow.ColumnStyles.Add(
                 new ColumnStyle(SizeType.Percent, 100F));
             selectorRow.ColumnStyles.Add(
-                new ColumnStyle(SizeType.Absolute, 106F));
+                new ColumnStyle(SizeType.Absolute, 94F));
             selectorRow.ColumnStyles.Add(
-                new ColumnStyle(SizeType.Absolute, 112F));
+                new ColumnStyle(SizeType.Absolute, 102F));
             layout.Controls.Add(selectorRow, 0, 1);
 
             profileSelector = NewComboBox();
@@ -708,23 +805,42 @@ namespace IiqWorksToolbox
             switchButton.Margin = new Padding(0, 10, 0, 10);
             selectorRow.Controls.Add(switchButton, 2, 0);
 
-            var crud = new FlowLayoutPanel
+            var crud = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
+                ColumnCount = 4,
+                RowCount = 1,
                 BackColor = Color.Transparent,
                 Margin = new Padding(0),
             };
+            for (var index = 0; index < 4; index++)
+            {
+                crud.ColumnStyles.Add(
+                    new ColumnStyle(SizeType.Percent, 25F));
+            }
+            crud.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             layout.Controls.Add(crud, 0, 2);
-            createButton = NewCompactButton("新建", false, 72);
-            cloneButton = NewCompactButton("复制", false, 72);
-            renameButton = NewCompactButton("重命名", false, 82);
-            deleteButton = NewCompactButton("删除", false, 72);
-            crud.Controls.Add(createButton);
-            crud.Controls.Add(cloneButton);
-            crud.Controls.Add(renameButton);
-            crud.Controls.Add(deleteButton);
+            createButton = NewButton("新建", false);
+            cloneButton = NewButton("复制", false);
+            renameButton = NewButton("重命名", false);
+            deleteButton = NewButton("删除", false);
+            var crudButtons = new[]
+            {
+                createButton,
+                cloneButton,
+                renameButton,
+                deleteButton,
+            };
+            for (var index = 0; index < crudButtons.Length; index++)
+            {
+                crudButtons[index].Dock = DockStyle.Fill;
+                crudButtons[index].Margin = new Padding(
+                    index == 0 ? 0 : 3,
+                    3,
+                    index == crudButtons.Length - 1 ? 0 : 3,
+                    3);
+                crud.Controls.Add(crudButtons[index], index, 0);
+            }
 
             addZone = NewDropZone(
                 "将“本地资源”拖到此处或下方列表以加入配置",
@@ -771,18 +887,125 @@ namespace IiqWorksToolbox
             progressHost.Controls.Add(progressText);
             progressHost.Controls.Add(progressTrack);
             layout.Controls.Add(progressHost, 0, 5);
+            return root;
+        }
 
-            removeZone = NewDropZone(
-                "移除落区 · 将配置中的软件包拖到这里",
-                Color.FromArgb(108, 59, 43),
-                out removeLabel);
-            removeZone.Margin = new Padding(0, 8, 0, 4);
-            layout.Controls.Add(removeZone, 0, 6);
+        private Control BuildRemovalPane(
+            out Panel removeZone,
+            out Label removeLabel,
+            out Button removeButton)
+        {
+            var root = NewCard();
+            root.AccessibleName = "配置软件包移除区";
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 5,
+                BackColor = Color.Transparent,
+                Padding = new Padding(8, 14, 8, 14),
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 178F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 78F));
+            root.Controls.Add(layout);
 
-            removeButton = NewButton("移除所选（保留仓库文件）", false);
-            removeButton.Dock = DockStyle.Fill;
-            removeButton.Margin = new Padding(0, 4, 0, 0);
-            layout.Controls.Add(removeButton, 0, 7);
+            var heading = new Label
+            {
+                Dock = DockStyle.Fill,
+                Text = "移除",
+                TextAlign = ContentAlignment.TopCenter,
+                ForeColor = ToolboxTheme.Text,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    10F,
+                    FontStyle.Bold),
+            };
+            layout.Controls.Add(heading, 0, 0);
+
+            var zone = new Panel
+            {
+                Dock = DockStyle.Fill,
+                AllowDrop = true,
+                BackColor = ToolboxTheme.Surface,
+                Margin = new Padding(0),
+                AccessibleName = "垃圾桶移除配置软件包",
+                Cursor = Cursors.Hand,
+            };
+            zone.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                var iconBounds = new Rectangle(
+                    Math.Max(0, (zone.ClientSize.Width - 48) / 2),
+                    18,
+                    Math.Min(48, zone.ClientSize.Width),
+                    48);
+                ToolboxTheme.PaintTrashIcon(
+                    e.Graphics,
+                    iconBounds,
+                    zone.Enabled
+                        ? ToolboxTheme.Accent
+                        : ToolboxTheme.Muted);
+                using (var pen = new Pen(Color.FromArgb(108, 59, 43)))
+                {
+                    e.Graphics.DrawRectangle(
+                        pen,
+                        0,
+                        0,
+                        Math.Max(0, zone.ClientSize.Width - 1),
+                        Math.Max(0, zone.ClientSize.Height - 1));
+                }
+            };
+            layout.Controls.Add(zone, 0, 2);
+
+            var label = new Label
+            {
+                Dock = DockStyle.Bottom,
+                Height = 96,
+                Text = "拖到此处\n\n解除绑定\n仓库保留",
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = ToolboxTheme.Muted,
+                BackColor = Color.Transparent,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    8.2F,
+                    FontStyle.Bold),
+                AllowDrop = true,
+                AccessibleName = "垃圾桶说明",
+            };
+            zone.Controls.Add(label);
+
+            var button = NewButton("移除所选", false);
+            button.Dock = DockStyle.Fill;
+            button.Margin = new Padding(0, 6, 0, 26);
+            button.AccessibleName = "移除所选软件包";
+            layout.Controls.Add(button, 0, 4);
+
+            var toolTip = new ToolTip();
+            toolTip.SetToolTip(
+                zone,
+                "拖入或点击移除所选绑定；本地仓库文件不会删除。即将执行前仍会确认。");
+            toolTip.SetToolTip(label, toolTip.GetToolTip(zone));
+            toolTip.SetToolTip(button, toolTip.GetToolTip(zone));
+            zone.Click += delegate
+            {
+                if (button.Enabled)
+                {
+                    button.PerformClick();
+                }
+            };
+            label.Click += delegate
+            {
+                if (button.Enabled)
+                {
+                    button.PerformClick();
+                }
+            };
+            removeZone = zone;
+            removeLabel = label;
+            removeButton = button;
             return root;
         }
 
@@ -811,39 +1034,47 @@ namespace IiqWorksToolbox
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 2,
+                RowCount = 3,
                 BackColor = Color.Transparent,
                 Padding = new Padding(16, 14, 16, 14),
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 62F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.Controls.Add(layout);
 
-            var header = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 3,
-                BackColor = Color.Transparent,
-                Margin = new Padding(0),
-            };
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92F));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92F));
-            layout.Controls.Add(header, 0, 0);
+            Label headingSummary;
             var title = NewHeading(
                 "资源仓库",
                 "来源切换不会改变当前配置。",
-                out localStatus);
-            header.Controls.Add(title, 0, 0);
+                out headingSummary);
+            layout.Controls.Add(title, 0, 0);
+
+            var sourceSwitch = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = ToolboxTheme.Surface,
+                Margin = new Padding(0, 3, 0, 5),
+                Padding = new Padding(2),
+            };
+            sourceSwitch.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 50F));
+            sourceSwitch.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 50F));
+            sourceSwitch.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            layout.Controls.Add(sourceSwitch, 0, 1);
             localSource = NewButton("本地", true);
             localSource.Dock = DockStyle.Fill;
-            localSource.Margin = new Padding(4, 6, 4, 10);
-            header.Controls.Add(localSource, 1, 0);
+            localSource.Margin = new Padding(0, 0, 2, 0);
+            sourceSwitch.Controls.Add(localSource, 0, 0);
             onlineSource = NewButton("在线", false);
             onlineSource.Dock = DockStyle.Fill;
-            onlineSource.Margin = new Padding(4, 6, 0, 10);
-            header.Controls.Add(onlineSource, 2, 0);
+            onlineSource.Margin = new Padding(2, 0, 0, 0);
+            sourceSwitch.Controls.Add(onlineSource, 1, 0);
 
             var contentHost = new Panel
             {
@@ -851,7 +1082,7 @@ namespace IiqWorksToolbox
                 BackColor = Color.Transparent,
                 Margin = new Padding(0),
             };
-            layout.Controls.Add(contentHost, 0, 1);
+            layout.Controls.Add(contentHost, 0, 2);
 
             localContent = BuildLocalRepositoryPage(
                 out localSearch,
@@ -1145,9 +1376,12 @@ namespace IiqWorksToolbox
                 }
             };
 
-            localGrid.MouseDown += BeginLocalDrag;
-            onlineGrid.MouseDown += BeginOnlineDrag;
-            packageGrid.MouseDown += BeginBoundPackageDrag;
+            localGrid.MouseDown += ArmLocalDrag;
+            localGrid.MouseMove += ContinueArmedDrag;
+            localGrid.MouseUp += CancelArmedDrag;
+            packageGrid.MouseDown += ArmBoundPackageDrag;
+            packageGrid.MouseMove += ContinueArmedDrag;
+            packageGrid.MouseUp += CancelArmedDrag;
             WireAddDropTarget(addDropZone);
             WireAddDropTarget(addDropLabel);
             WireAddDropTarget(packageGrid);
@@ -1168,7 +1402,7 @@ namespace IiqWorksToolbox
             {
                 addDropZone.BackColor = ToolboxTheme.Surface;
                 ResetDropHints();
-                var token = ReadDragToken(e.Data);
+                var token = ReadDragToken(e.Data, CatalogDragFormat);
                 await BindByTokenAsync(token);
             };
         }
@@ -1186,14 +1420,14 @@ namespace IiqWorksToolbox
             {
                 removeDropZone.BackColor = ToolboxTheme.Surface;
                 ResetDropHints();
-                var token = ReadDragToken(e.Data);
+                var token = ReadDragToken(e.Data, BoundPackageDragFormat);
                 await RemoveByTokenAsync(token);
             };
         }
 
         private void AddDropTargetDragEnter(object sender, DragEventArgs e)
         {
-            var token = ReadDragToken(e.Data);
+            var token = ReadDragToken(e.Data, CatalogDragFormat);
             var draggedResource = ResolveCurrentResource(token);
             if (draggedResource != null &&
                 draggedResource.Source == ResourceCatalogSource.Online)
@@ -1244,14 +1478,14 @@ namespace IiqWorksToolbox
 
         private void RemoveDropTargetDragEnter(object sender, DragEventArgs e)
         {
-            var token = ReadDragToken(e.Data);
+            var token = ReadDragToken(e.Data, BoundPackageDragFormat);
             if (ResolveCurrentResource(token) != null &&
                 CanPromptProfileActivation())
             {
                 e.Effect = DragDropEffects.Move;
                 removeDropZone.BackColor = Color.FromArgb(84, 67, 33);
                 removeDropLabel.Text =
-                    "松开后先将所选配置设为当前；本次不会立即移除。";
+                    "先设为当前\n再移除";
                 return;
             }
             var decision = ConfigurationWorkbenchPolicy.EvaluateRemove(
@@ -1264,66 +1498,122 @@ namespace IiqWorksToolbox
                 ? Color.FromArgb(92, 50, 38)
                 : ToolboxTheme.Surface;
             removeDropLabel.Text = decision.Allowed
-                ? "释放后将要求确认移除；仓库文件不会删除。"
-                : RemoveDecisionText(decision);
+                ? "松开后确认\n移除绑定\n\n仓库文件保留"
+                : "不能移除\n" + RemoveRailDecisionText(decision);
         }
 
-        private void BeginLocalDrag(object sender, MouseEventArgs e)
+        private void ArmLocalDrag(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left || operationRunning)
             {
                 return;
             }
             var resource = ResourceAt(localGrid, e.Location);
-            BeginResourceDrag(localGrid, resource, DragDropEffects.Copy);
+            ArmResourceDrag(
+                localGrid,
+                resource,
+                DragDropEffects.Copy,
+                CatalogDragFormat,
+                e.Location);
         }
 
-        private void BeginOnlineDrag(object sender, MouseEventArgs e)
-        {
-            if (e.Button != MouseButtons.Left || operationRunning)
-            {
-                return;
-            }
-            SelectRowAt(onlineGrid, e.Location);
-            var resource = SelectedOnlineResource();
-            BeginResourceDrag(onlineGrid, resource, DragDropEffects.Copy);
-        }
-
-        private void BeginBoundPackageDrag(object sender, MouseEventArgs e)
+        private void ArmBoundPackageDrag(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left || operationRunning)
             {
                 return;
             }
             var resource = ResourceAt(packageGrid, e.Location);
-            BeginResourceDrag(packageGrid, resource, DragDropEffects.Move);
+            ArmResourceDrag(
+                packageGrid,
+                resource,
+                DragDropEffects.Move,
+                BoundPackageDragFormat,
+                e.Location);
         }
 
-        private void BeginResourceDrag(
+        private void ArmResourceDrag(
             Control owner,
             ResourceCatalogItem resource,
-            DragDropEffects effects)
+            DragDropEffects effects,
+            string format,
+            Point start)
         {
-            if (resource == null)
+            CancelArmedDrag();
+            if (owner == null || resource == null ||
+                string.IsNullOrEmpty(format))
             {
                 return;
             }
+            dragCandidateOwner = owner;
+            dragCandidateResource = resource;
+            dragCandidateEffects = effects;
+            dragCandidateFormat = format;
+            dragCandidateStart = start;
+        }
+
+        private void ContinueArmedDrag(object sender, MouseEventArgs e)
+        {
+            if (dragCandidateOwner == null ||
+                dragCandidateResource == null ||
+                !ReferenceEquals(sender, dragCandidateOwner))
+            {
+                return;
+            }
+            if ((e.Button & MouseButtons.Left) == 0 || operationRunning)
+            {
+                CancelArmedDrag();
+                return;
+            }
+
+            var dragSize = SystemInformation.DragSize;
+            var threshold = new Rectangle(
+                dragCandidateStart.X - dragSize.Width / 2,
+                dragCandidateStart.Y - dragSize.Height / 2,
+                dragSize.Width,
+                dragSize.Height);
+            if (threshold.Contains(e.Location))
+            {
+                return;
+            }
+
+            var owner = dragCandidateOwner;
+            var resource = dragCandidateResource;
+            var effects = dragCandidateEffects;
+            var format = dragCandidateFormat;
+            CancelArmedDrag();
             var token = ConfigurationResourceDragToken.FromSnapshot(
                 interactionSnapshot,
                 resource);
             var data = new DataObject();
-            data.SetData(DragFormat, false, token);
+            data.SetData(format, false, token);
             owner.DoDragDrop(data, effects);
         }
 
-        private static ConfigurationResourceDragToken ReadDragToken(
-            IDataObject data)
+        private void CancelArmedDrag(object sender, MouseEventArgs e)
         {
-            if (data == null || !data.GetDataPresent(DragFormat, false))
+            CancelArmedDrag();
+        }
+
+        private void CancelArmedDrag()
+        {
+            dragCandidateOwner = null;
+            dragCandidateResource = null;
+            dragCandidateEffects = DragDropEffects.None;
+            dragCandidateFormat = null;
+            dragCandidateStart = Point.Empty;
+        }
+
+        private static ConfigurationResourceDragToken ReadDragToken(
+            IDataObject data,
+            string format)
+        {
+            if (data == null || string.IsNullOrEmpty(format) ||
+                !data.GetDataPresent(format, false))
             {
                 return null;
             }
-            return data.GetData(DragFormat, false) as
+            return data.GetData(format, false) as
                 ConfigurationResourceDragToken;
         }
 
@@ -2447,6 +2737,8 @@ namespace IiqWorksToolbox
             removePackageButton.Enabled = environmentMutable &&
                 profileValid &&
                 SelectedGridResource(packageGrid) != null;
+            removeDropZone.Enabled = environmentMutable && profileValid;
+            removeDropZone.Invalidate();
             addLocalButton.Text = AddButtonText(
                 hasProfile,
                 profileValid,
@@ -2505,23 +2797,23 @@ namespace IiqWorksToolbox
         {
             if (!service.Paths.SimInstalled)
             {
-                return "未找到 iiQWorks.Sim";
+                return "Sim 未就绪";
             }
             if (blockingProcessCount > 0)
             {
-                return "关闭 Sim 后再移除";
+                return "关闭 Sim";
             }
             if (!hasProfile)
             {
-                return "选择配置后移除";
+                return "选择配置";
             }
             if (!profileValid)
             {
-                return "配置异常，不能移除";
+                return "配置异常";
             }
             return isActive
-                ? "移除所选（保留仓库文件）"
-                : "设为当前以移除所选";
+                ? "移除"
+                : "先设为当前";
         }
 
         private ResourceCatalogItem FindCurrentLocalResource(
@@ -2726,28 +3018,6 @@ namespace IiqWorksToolbox
             ToolboxTheme.ApplyButton(onlineSourceButton, !local);
         }
 
-        private void ApplySplitRatio()
-        {
-            if (workspaceSplit.ClientSize.Width <= 0)
-            {
-                return;
-            }
-            var available = workspaceSplit.ClientSize.Width -
-                workspaceSplit.SplitterWidth;
-            if (available < workspaceSplit.Panel1MinSize +
-                    workspaceSplit.Panel2MinSize)
-            {
-                return;
-            }
-            var minimum = workspaceSplit.Panel1MinSize;
-            var maximum = Math.Max(
-                minimum,
-                available - workspaceSplit.Panel2MinSize);
-            workspaceSplit.SplitterDistance = Math.Max(
-                minimum,
-                Math.Min(maximum, (int)Math.Round(available * 0.44D)));
-        }
-
         private KopProfileInfo SelectedProfile()
         {
             return profiles.FirstOrDefault(item => string.Equals(
@@ -2783,19 +3053,19 @@ namespace IiqWorksToolbox
             if (SelectedProfile() == null)
             {
                 addDropLabel.Text = "请先选择一个配置。";
-                removeDropLabel.Text = "未选择配置，不能移除资源。";
+                removeDropLabel.Text = "先选择配置\n再移除";
                 return;
             }
             if (!SelectedProfileIsActive())
             {
                 addDropLabel.Text = "非当前配置只读 · 请先设为当前再添加";
-                removeDropLabel.Text = "非当前配置只读 · 请先设为当前再移除";
+                removeDropLabel.Text = "非当前配置\n只读";
                 return;
             }
             addDropLabel.Text =
                 "将“本地资源”拖到此处或下方列表以加入配置";
             removeDropLabel.Text =
-                "移除落区 · 将配置中的软件包拖到这里";
+                "拖到此处\n\n解除绑定\n仓库保留";
         }
 
         private CockpitCatalogItem SelectedOnlineItem()
@@ -3004,6 +3274,25 @@ namespace IiqWorksToolbox
                     return "在线资源不属于配置内资源。";
                 default:
                     return "拖放数据无效或已经过期。";
+            }
+        }
+
+        private static string RemoveRailDecisionText(
+            ConfigurationWorkbenchDecision decision)
+        {
+            var code = decision == null
+                ? ConfigurationWorkbenchDecisionCodes.Stale
+                : decision.Code;
+            switch (code)
+            {
+                case ConfigurationWorkbenchDecisionCodes.NotBound:
+                    return "不是配置绑定";
+                case ConfigurationWorkbenchDecisionCodes.Disabled:
+                    return "当前不可修改";
+                case ConfigurationWorkbenchDecisionCodes.OnlineOnly:
+                    return "在线资源无效";
+                default:
+                    return "拖放已过期";
             }
         }
 

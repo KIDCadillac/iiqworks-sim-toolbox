@@ -31,9 +31,9 @@ namespace IiqWorksToolbox
         {
             Text = "关于 iiQWorks.Sim 插件工具箱";
             Name = "AboutDialog";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(860, 560);
-            MinimumSize = new Size(860, 560);
-            MaximumSize = new Size(860, 560);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
@@ -112,11 +112,25 @@ namespace IiqWorksToolbox
             };
             contactCard.Controls.Add(contactHint);
 
+            var supportEmailLabel = new Label
+            {
+                Location = new Point(20, 104),
+                Size = new Size(248, 24),
+                ForeColor = TextColor,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    8.8F,
+                    FontStyle.Bold),
+                Text = SupportEmail,
+                TextAlign = ContentAlignment.MiddleCenter,
+            };
+            contactCard.Controls.Add(supportEmailLabel);
+
             var copyEmailButton = CreateOutlineButton(
-                "复制邮箱  ·  " + SupportEmail,
+                "复制工作邮箱",
                 "CopySupportEmailButton",
-                new Point(20, 132),
-                new Size(248, 56));
+                new Point(20, 140),
+                new Size(248, 48));
             copyEmailButton.Click += delegate
             {
                 CopyValue("邮箱", SupportEmail);
@@ -333,6 +347,7 @@ namespace IiqWorksToolbox
             {
                 Location = new Point(20, 94),
                 Size = new Size(456, 84),
+                Font = new Font("Microsoft YaHei UI", 8.5F),
                 ForeColor = TextColor,
                 Text =
                     "• 快速切换 iiQWorks.Sim KOP 软件包配置" +
@@ -347,7 +362,7 @@ namespace IiqWorksToolbox
 
             var divider = new Panel
             {
-                Location = new Point(20, 184),
+                Location = new Point(20, 200),
                 Size = new Size(456, 1),
                 BackColor = BorderColor,
             };
@@ -356,7 +371,7 @@ namespace IiqWorksToolbox
             var safetyHeading = new Label
             {
                 AutoSize = true,
-                Location = new Point(20, 205),
+                Location = new Point(20, 213),
                 Font = new Font(
                     "Microsoft YaHei UI",
                     9F,
@@ -368,8 +383,9 @@ namespace IiqWorksToolbox
 
             var safety = new Label
             {
-                Location = new Point(20, 233),
+                Location = new Point(20, 241),
                 Size = new Size(456, 92),
+                Font = new Font("Microsoft YaHei UI", 8.5F),
                 ForeColor = TextColor,
                 Text =
                     "• 高风险操作必须等待 5 秒并输入管理员口令。" +

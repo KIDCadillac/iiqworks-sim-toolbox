@@ -78,17 +78,17 @@ namespace IiqWorksToolbox
                 Padding = new Padding(0),
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 82F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 66F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 156F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 132F));
             Controls.Add(layout);
 
             var brand = new Panel
@@ -183,14 +183,14 @@ namespace IiqWorksToolbox
                 8F,
                 FontStyle.Bold,
                 MutedColor,
-                new Point(12, 10));
+                new Point(12, 7));
             contextCard.Controls.Add(contextTitle);
             profileValue = NewLabel(
                 "配置读取中",
                 9.5F,
                 FontStyle.Bold,
                 TextColor,
-                new Point(12, 34));
+                new Point(12, 26));
             profileValue.AutoEllipsis = true;
             profileValue.Size = new Size(168, 22);
             contextCard.Controls.Add(profileValue);
@@ -199,7 +199,7 @@ namespace IiqWorksToolbox
                 8F,
                 FontStyle.Regular,
                 MutedColor,
-                new Point(12, 59));
+                new Point(12, 49));
             simValue.AutoEllipsis = true;
             simValue.Size = new Size(168, 20);
             contextCard.Controls.Add(simValue);
@@ -208,7 +208,7 @@ namespace IiqWorksToolbox
                 8F,
                 FontStyle.Regular,
                 MutedColor,
-                new Point(12, 82));
+                new Point(12, 70));
             resourceValue.AutoEllipsis = true;
             resourceValue.Size = new Size(168, 20);
             contextCard.Controls.Add(resourceValue);
@@ -217,7 +217,7 @@ namespace IiqWorksToolbox
                 8F,
                 FontStyle.Bold,
                 WarningColor,
-                new Point(12, 112));
+                new Point(12, 94));
             workspaceStateValue.AutoEllipsis = true;
             workspaceStateValue.Size = new Size(168, 20);
             contextCard.Controls.Add(workspaceStateValue);
@@ -225,6 +225,23 @@ namespace IiqWorksToolbox
             SetActiveRoute(
                 AppRoute.ConfigurationSwitch,
                 RepositorySource.Local);
+
+            Action updateResponsiveLayout = delegate
+            {
+                var compact = ClientSize.Height < 540;
+                layout.RowStyles[0].Height = compact ? 58F : 68F;
+                layout.RowStyles[1].Height = compact ? 22F : 24F;
+                for (var row = 2; row <= 8; row++)
+                {
+                    layout.RowStyles[row].Height = row == 5
+                        ? (compact ? 52F : 58F)
+                        : (compact ? 36F : 40F);
+                }
+                layout.RowStyles[10].Height = compact ? 0F : 132F;
+                contextCard.Visible = !compact;
+            };
+            Resize += delegate { updateResponsiveLayout(); };
+            updateResponsiveLayout();
         }
 
         internal void SetActiveRoute(
