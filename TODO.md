@@ -38,8 +38,8 @@ Only unfinished work is listed here.
 
 ## P1 - V2 Desktop Acceptance
 
-- [ ] Merge the `1.14.0.0` V2 UI candidate after GitHub CI passes.
-- [ ] Publish tag `v1.14.0.0` as a non-prerelease GitHub Latest Release only
+- [x] Merge the `1.14.0.0` V2 UI candidate after GitHub CI passes.
+- [x] Publish tag `v1.14.0.0` as a non-prerelease GitHub Latest Release only
       after its downloaded ZIP passes exact size/hash, identity, isolated
       install/uninstall and update-rollback smoke verification.
 - [ ] Promote the verified public asset metadata only to
