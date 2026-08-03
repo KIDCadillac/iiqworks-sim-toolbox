@@ -59,20 +59,8 @@ $shortcutPaths = @(
     (Join-Path $desktopRoot $shortcutName),
     (Join-Path $startMenuRoot $shortcutName)
 )
-$shell = New-Object -ComObject WScript.Shell
 foreach ($shortcutPath in $shortcutPaths) {
-    if (-not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
-        continue
-    }
-    $shortcut = $shell.CreateShortcut($shortcutPath)
-    $shortcutTarget = if ([string]::IsNullOrWhiteSpace(
-        $shortcut.TargetPath
-    )) {
-        $null
-    } else {
-        [IO.Path]::GetFullPath($shortcut.TargetPath)
-    }
-    if ($shortcutTarget -eq [IO.Path]::GetFullPath($target)) {
+    if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
         Remove-Item -LiteralPath $shortcutPath -Force
     }
 }
