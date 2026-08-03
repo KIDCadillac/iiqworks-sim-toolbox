@@ -80,6 +80,7 @@
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="App.config" />
     <None Include="app.manifest" />
     <Content Include="Assets\IiqWorksToolbox.ico" />
     <None Include="Assets\IiqWorksToolbox-256.png" />

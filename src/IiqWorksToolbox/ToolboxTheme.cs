@@ -125,6 +125,59 @@ namespace IiqWorksToolbox
             }
         }
 
+        internal static void PaintTrashIcon(
+            Graphics graphics,
+            Rectangle squareBounds,
+            Color color)
+        {
+            var size = System.Math.Max(
+                18,
+                System.Math.Min(squareBounds.Width, squareBounds.Height));
+            var glyph = CenterSquare(squareBounds, size);
+            var inset = System.Math.Max(3, size / 6);
+            var body = new Rectangle(
+                glyph.Left + inset,
+                glyph.Top + inset + 4,
+                glyph.Width - inset * 2,
+                glyph.Height - inset * 2 - 3);
+            var lidY = body.Top - 5;
+
+            using (var pen = new Pen(color, System.Math.Max(1.7F, size / 18F)))
+            {
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                graphics.DrawLine(
+                    pen,
+                    body.Left - 3,
+                    lidY,
+                    body.Right + 3,
+                    lidY);
+                graphics.DrawLine(
+                    pen,
+                    glyph.Left + size / 2 - 5,
+                    lidY - 4,
+                    glyph.Left + size / 2 + 5,
+                    lidY - 4);
+                graphics.DrawRectangle(pen, body);
+                var first = body.Left + body.Width / 3;
+                var second = body.Left + body.Width * 2 / 3;
+                graphics.DrawLine(
+                    pen,
+                    first,
+                    body.Top + 5,
+                    first,
+                    body.Bottom - 5);
+                graphics.DrawLine(
+                    pen,
+                    second,
+                    body.Top + 5,
+                    second,
+                    body.Bottom - 5);
+            }
+        }
+
         internal static void PaintGridActionButton(
             Graphics graphics,
             Rectangle bounds,

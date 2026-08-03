@@ -38,12 +38,16 @@ Only unfinished work is listed here.
 
 ## P1 - V2 Desktop Acceptance
 
-- [ ] From an existing `1.12.2.0` V2 Preview installation, click `检查更新`
-      and confirm it offers public `1.13.0.0`, installs only into the V2
-      Preview root and restarts the fixed preview executable. Confirm the V1
-      shortcut and executable remain unchanged. Use public release
-      `v1.13.0.0-preview.1` only.
-- [ ] Have one colleague install the GitHub Prerelease ZIP with
+- [ ] Merge the `1.14.0.0` V2 UI candidate after GitHub CI passes.
+- [ ] Publish tag `v1.14.0.0` as a non-prerelease GitHub Latest Release only
+      after its downloaded ZIP passes exact size/hash, identity, isolated
+      install/uninstall and update-rollback smoke verification.
+- [ ] Promote the verified public asset metadata only to
+      `update/v2-preview.json`; keep `update/latest.json` byte-identical for V1.
+- [ ] Run the public `1.13.0.0` V2 executable with `--check-update` and confirm
+      it reports public `1.14.0.0` as available on channel `preview`. Also
+      confirm the `1.14.0.0` executable reports itself up to date.
+- [ ] Have one colleague install the GitHub Latest ZIP with
       `Install-V2-Preview.ps1` and report only launch/update success or a
       sanitized failure message; do not share local paths, profiles or KDM
       identifiers.

@@ -35,10 +35,13 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases) 下载最新的 `IiqWorksToolbox-*-portable.zip`。
+1. 在 [Releases](https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases) 的 Latest 发布中下载 `IiqWorksToolbox-V2-Preview-*.zip`。
 2. 解压到普通文件夹。
-3. 运行 `Install.cmd`。
-4. 从桌面快捷方式打开“iiQWorks 插件工具箱”。
+3. 在解压目录运行 `Install-V2-Preview.ps1`。
+4. 从桌面快捷方式打开“iiQWorks 插件工具箱 V2 预览”。
+
+Latest 包名和快捷方式暂时保留 `Preview` 字样，仅用于兼容已经安装的旧 V2
+Preview 在线升级链；GitHub Release 本身可以是非 Prerelease Latest。
 
 运行环境：
 
@@ -70,16 +73,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-v2-preview
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke_v2_preview_package.ps1
 ```
 
-生成 V2 Preview 发布材料：
+生成普通 V2 Preview 发布材料：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release.ps1 `
   -Channel preview -PreviewIteration 1
 ```
 
-当前 `main` 的发布脚本只接受显式 `-Channel preview`，并要求干净的
-`main` 与 `origin/main` 完全一致；它不会生成 V1 稳定包、稳定标签或
-`candidate-latest.json`。V1 只保留在冻结分支和现有稳定发布中。
+生成准备标记为 GitHub 非 Prerelease、Latest 的 V2 发布材料：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release.ps1 `
+  -Channel preview -LatestRelease
+```
+
+`-LatestRelease` 只把候选 Tag 从 `v<version>-preview.<iteration>` 改为
+`v<version>`；脚本本身不会发布 Release，也不会更改更新清单。发布者仍须在
+GitHub 上明确设置 `prerelease=false` 和 Latest，并在公开附件回下载验证通过后
+再提交清单。
+
+当前 `main` 的发布脚本仍只接受显式 `-Channel preview`，并要求干净的
+`main` 与 `origin/main` 完全一致。即使使用 `-LatestRelease`，候选清单通道、
+ZIP 文件名、包内产品身份、程序名和安装器仍保持 V2 Preview；这是让现有 V2
+Preview 客户端发现并安装 `1.14.0.0` 的兼容桥，不代表恢复 V1 稳定发布链。
+脚本不会生成 V1 稳定包或 `candidate-latest.json`，也不会写入
+`update/latest.json`。V1 只保留在冻结分支和现有稳定发布中。
 
 脚本会运行构建、完整测试，并直接解压、校验和安装/卸载冒烟测试最终 ZIP，
 然后生成：
@@ -88,9 +106,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release.ps1 `
 - `dist/SHA256SUMS.txt`
 - `dist/candidate-v2-preview.json`
 
-该命令生成 `dist/candidate-v2-preview.json`，对应 GitHub Prerelease 标签
-`v<version>-preview.<iteration>`。上传并重新核对公开附件后，才允许将候选
-内容写入 `update/v2-preview.json`；V1 继续读取 `update/latest.json`。
+普通 Preview 命令生成的 `dist/candidate-v2-preview.json` 对应标签
+`v<version>-preview.<iteration>`；带 `-LatestRelease` 时对应 `v<version>`。
+上传并重新核对公开附件后，才允许将候选内容写入
+`update/v2-preview.json`；V1 继续读取且不得改写 `update/latest.json`。
 后续 Preview 发布必须同时提高四段文件版本；仅增加 Preview 迭代号而保持
 相同文件版本时，`System.Version` 比较不会把它识别为可用更新。
 
@@ -107,8 +126,9 @@ Cockpit 登录下载、KDM 认证后实时/报告流程和实际结束 VC 进程
 - `scripts/`：构建、打包、安装和发布脚本。
 - `tests/`：命令行集成测试与隔离安装冒烟测试。
 - `update/latest.json`：稳定通道更新清单。
-- `update/v2-preview.json`：V2 Preview 更新清单（仅在已验证 Prerelease
-  资产存在后发布）。
+- `update/v2-preview.json`：V2 Preview 兼容更新清单（仅在对应公开 Release
+  资产回下载验证通过后发布；该 Release 可以是 Prerelease，也可以是兼容桥
+  所用的非 Prerelease Latest）。
 
 ## 维护与支持
 

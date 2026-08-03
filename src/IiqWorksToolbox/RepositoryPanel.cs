@@ -254,8 +254,8 @@ namespace IiqWorksToolbox
             openFolderButton = NewButton("打开仓库位置", false);
             openFolderButton.Anchor =
                 AnchorStyles.Bottom | AnchorStyles.Right;
-            openFolderButton.Location = new Point(632, 538);
-            openFolderButton.Size = new Size(110, 40);
+            openFolderButton.Location = new Point(602, 538);
+            openFolderButton.Size = new Size(140, 40);
             openFolderButton.Click += delegate { OpenSelectedFolder(); };
             Controls.Add(openFolderButton);
 
@@ -272,9 +272,15 @@ namespace IiqWorksToolbox
             Controls.Add(hint);
             if (readOnlyMode)
             {
-                profileComboBox.Enabled = false;
-                installButton.Text = "请在配置页添加";
-                uninstallButton.Text = "请在配置页移除";
+                // V2 keeps this route as a pure repository browser. Hiding the
+                // legacy mutation controls avoids presenting disabled writers
+                // and prevents their fixed button bounds from overlapping the
+                // only action that remains valid here.
+                profileLabel.Visible = false;
+                profileComboBox.Visible = false;
+                installButton.Visible = false;
+                uninstallButton.Visible = false;
+                openFolderButton.Text = "打开所选资源位置";
             }
         }
 
@@ -509,8 +515,9 @@ namespace IiqWorksToolbox
                 return;
             }
 
-            var confirmation = MessageBox.Show(
+            var confirmation = ToolboxMessageDialog.Confirm(
                 this,
+                "确认安装仓库软件包",
                 "仓库软件包：" + package + "\r\n" +
                 "软件包版本：" + package.Version + "\r\n" +
                 "适配控制器：" + package.ControllerCompatibility + "\r\n" +
@@ -520,11 +527,9 @@ namespace IiqWorksToolbox
                 "目标配置：" + profile + "\r\n\r\n" +
                 "将通过 KUKA Cockpit 正式接口绑定到该配置。" +
                 "iiQWorks.Sim 必须保持关闭。\r\n\r\n继续安装吗？",
-                "确认安装仓库软件包",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2);
-            if (confirmation != DialogResult.Yes)
+                "确认安装",
+                "取消");
+            if (!confirmation)
             {
                 return;
             }
@@ -554,17 +559,17 @@ namespace IiqWorksToolbox
                 return;
             }
 
-            var confirmation = MessageBox.Show(
+            var confirmation = ToolboxMessageDialog.Confirm(
                 this,
+                "确认从当前配置卸载",
                 "当前配置：" + currentStatus.ActiveProfile + "\r\n" +
                 "卸载软件包：" + package + "\r\n\r\n" +
                 "只解除当前配置绑定，中央仓库版本不会删除。" +
                 "操作前会备份完整配置。\r\n\r\n继续卸载吗？",
-                "确认从当前配置卸载",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            if (confirmation != DialogResult.Yes)
+                "确认卸载",
+                "取消",
+                true);
+            if (!confirmation)
             {
                 return;
             }

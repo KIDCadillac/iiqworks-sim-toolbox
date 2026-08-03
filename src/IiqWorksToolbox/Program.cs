@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -12,9 +13,19 @@ namespace IiqWorksToolbox
 {
     internal static class Program
     {
+        private static readonly IntPtr PerMonitorAwareV2 = new IntPtr(-4);
+        private static bool dpiCompatibilityAttempted;
+        private static bool dpiCompatibilityEnabled;
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetProcessDpiAwarenessContext(
+            IntPtr dpiContext);
+
         [STAThread]
         private static int Main(string[] args)
         {
+            TryEnablePerMonitorV2Dpi();
             ConfigureConsoleEncoding();
             try
             {
@@ -29,6 +40,23 @@ namespace IiqWorksToolbox
                     ex.GetType().Name + ": " + ex.Message);
                 Console.Error.WriteLine(ex.ToString());
                 return 10;
+            }
+        }
+
+        private static void TryEnablePerMonitorV2Dpi()
+        {
+            dpiCompatibilityAttempted = true;
+            try
+            {
+                dpiCompatibilityEnabled = SetProcessDpiAwarenessContext(
+                    PerMonitorAwareV2);
+            }
+            catch (Exception)
+            {
+                // App.config remains the primary .NET Framework DPI policy.
+                // This compatibility call must never block startup on systems
+                // where the Windows 10 API is unavailable or already fixed.
+                dpiCompatibilityEnabled = false;
             }
         }
 
@@ -58,6 +86,17 @@ namespace IiqWorksToolbox
         private static int MainCore(string[] args)
         {
             var options = ParseArguments(args);
+            if (options.ContainsKey("self-test-dpi-compatibility"))
+            {
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new
+                {
+                    attempted = dpiCompatibilityAttempted,
+                    enabled = dpiCompatibilityEnabled,
+                    safeFallback = true,
+                    context = "PerMonitorV2",
+                }));
+                return dpiCompatibilityAttempted ? 0 : 1;
+            }
             if (options.ContainsKey("self-test-v2-workbench"))
             {
                 Application.EnableVisualStyles();
@@ -1495,6 +1534,8 @@ namespace IiqWorksToolbox
                 packageRoot = download.PackageRoot,
                 executablePath = download.ExecutablePath,
                 executableSha256 = download.ExecutableSha256,
+                configurationPath = download.ConfigurationPath,
+                configurationSha256 = download.ConfigurationSha256,
                 installerPath = download.InstallerPath,
             });
         }
@@ -1967,6 +2008,12 @@ namespace IiqWorksToolbox
                 var leftPanePercent = 0;
                 var leftPaneRatioWithinTolerance = false;
                 var dropTargetsConfigured = false;
+                var trashBetweenPanes = false;
+                var sourceButtonsEqual = false;
+                var dragThresholdConfigured = false;
+                var trashAcceptsBoundPackage = false;
+                var trashRejectsCatalogResource = false;
+                var trashRejectsStalePackage = false;
                 var previewMode = false;
                 var defaultSource = string.Empty;
                 var sourceSwitchToOnline = false;
@@ -2012,6 +2059,18 @@ namespace IiqWorksToolbox
                             form.WorkbenchSplitLayoutFollowsPolicyForProbe;
                         dropTargetsConfigured =
                             form.WorkbenchDropTargetsConfiguredForProbe;
+                        trashBetweenPanes =
+                            form.WorkbenchTrashBetweenPanesForProbe;
+                        sourceButtonsEqual =
+                            form.WorkbenchSourceButtonsEqualForProbe;
+                        dragThresholdConfigured =
+                            form.WorkbenchDragThresholdConfiguredForProbe;
+                        trashAcceptsBoundPackage =
+                            form.WorkbenchTrashAcceptsBoundPackageForProbe;
+                        trashRejectsCatalogResource =
+                            form.WorkbenchTrashRejectsCatalogResourceForProbe;
+                        trashRejectsStalePackage =
+                            form.WorkbenchTrashRejectsStalePackageForProbe;
                         previewMode = form.WorkbenchPreviewModeForProbe;
                         defaultSource = form.WorkbenchSelectedSourceForProbe
                             .ToString()
@@ -2188,7 +2247,9 @@ namespace IiqWorksToolbox
                         minimumWindowLayoutStable =
                             form.WorkbenchConfigurationLeftForProbe &&
                             form.WorkbenchCatalogRightForProbe &&
-                            form.WorkbenchSplitLayoutFollowsPolicyForProbe;
+                            form.WorkbenchSplitLayoutFollowsPolicyForProbe &&
+                            form.WorkbenchTrashBetweenPanesForProbe &&
+                            form.WorkbenchSourceButtonsEqualForProbe;
                     }
                     finally
                     {
@@ -2291,6 +2352,12 @@ namespace IiqWorksToolbox
                     catalogRight &&
                     leftPaneRatioWithinTolerance &&
                     dropTargetsConfigured &&
+                    trashBetweenPanes &&
+                    sourceButtonsEqual &&
+                    dragThresholdConfigured &&
+                    trashAcceptsBoundPackage &&
+                    trashRejectsCatalogResource &&
+                    trashRejectsStalePackage &&
                     previewMode &&
                     string.Equals(
                         defaultSource,
@@ -2322,12 +2389,21 @@ namespace IiqWorksToolbox
 
                 Console.WriteLine(new JavaScriptSerializer().Serialize(new
                 {
-                    horizontalLayout = configurationLeft && catalogRight,
+                    horizontalLayout = configurationLeft &&
+                        trashBetweenPanes && catalogRight,
+                    threePaneLayout = configurationLeft &&
+                        trashBetweenPanes && catalogRight,
                     configurationLeft,
                     catalogRight,
                     leftPanePercent,
                     leftPaneRatioWithinTolerance,
                     dropTargetsConfigured,
+                    trashBetweenPanes,
+                    sourceButtonsEqual,
+                    dragThresholdConfigured,
+                    trashAcceptsBoundPackage,
+                    trashRejectsCatalogResource,
+                    trashRejectsStalePackage,
                     previewMode,
                     defaultSource,
                     sourceSwitchToOnline,

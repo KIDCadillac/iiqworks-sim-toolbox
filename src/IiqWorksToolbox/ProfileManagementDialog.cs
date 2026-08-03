@@ -19,9 +19,9 @@ namespace IiqWorksToolbox
             bool destructive)
         {
             Text = title;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(500, 254);
-            MinimumSize = Size;
-            MaximumSize = Size;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
@@ -66,6 +66,7 @@ namespace IiqWorksToolbox
                 Size = new Size(452, 44),
                 Text = description,
                 ForeColor = ToolboxTheme.Muted,
+                AutoEllipsis = true,
             };
             Controls.Add(descriptionLabel);
 
@@ -87,6 +88,9 @@ namespace IiqWorksToolbox
                 BackColor = ToolboxTheme.Surface,
                 ForeColor = ToolboxTheme.Text,
                 BorderStyle = BorderStyle.FixedSingle,
+                Anchor = AnchorStyles.Top |
+                    AnchorStyles.Left |
+                    AnchorStyles.Right,
             };
             nameTextBox.TextChanged += delegate { ValidateName(); };
             Controls.Add(nameTextBox);
@@ -98,6 +102,10 @@ namespace IiqWorksToolbox
                 Size = new Size(364, 30),
                 ForeColor = Color.FromArgb(245, 190, 67),
                 Text = "仅允许字母、数字、点、下划线和短横线。",
+                AutoEllipsis = true,
+                Anchor = AnchorStyles.Top |
+                    AnchorStyles.Left |
+                    AnchorStyles.Right,
             };
             Controls.Add(validationLabel);
 

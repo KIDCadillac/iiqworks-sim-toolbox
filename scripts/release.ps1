@@ -5,7 +5,9 @@ param(
     [string] $Channel,
 
     [ValidateRange(1, 999)]
-    [int] $PreviewIteration = 1
+    [int] $PreviewIteration = 1,
+
+    [switch] $LatestRelease
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,7 +72,12 @@ if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) {
 
 $package = Get-Item -LiteralPath $packagePath
 $sha256 = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash
-$tag = "v$version-preview.$PreviewIteration"
+$tag = if ($LatestRelease) {
+    "v$version"
+}
+else {
+    "v$version-preview.$PreviewIteration"
+}
 if (& git -C $repoRoot tag --list $tag) {
     throw "Release tag already exists locally: $tag"
 }
@@ -97,9 +104,9 @@ $packageUrl = (
     $packageName
 )
 $releaseNotes = @(
-    'Introduced the V2 task-oriented navigation and fast configuration switching workflow.'
-    'Added dependency-aware profile package installation with truthful progress and guarded profile CRUD.'
-    'Separated KDM authentication from user-list authorization while keeping credentials memory-only.'
+    'Refined the V2 horizontal configuration workbench and fast-switch workflow.'
+    'Unified guarded actions with toolbox-themed confirmation and status feedback.'
+    'Prepared the GitHub Latest bridge while retaining the V2 Preview update identity for existing clients.'
 )
 $candidateManifestRelativePath = 'dist\candidate-v2-preview.json'
 
@@ -136,6 +143,7 @@ Set-Content -LiteralPath (Join-Path $repoRoot 'dist\SHA256SUMS.txt') `
     Version = $version
     Channel = $Channel
     Tag = $tag
+    LatestRelease = [bool] $LatestRelease
     Package = $package.FullName
     PackageSha256 = $sha256
     CandidateUpdateManifest = $candidateManifestPath

@@ -39,7 +39,7 @@ namespace IiqWorksToolbox
         private readonly DarkComboBox typeFilterBox;
         private readonly DataGridView packageGrid;
         private readonly CheckedListBox versionList;
-        private readonly TextBox detailBox;
+        private readonly RichTextBox detailBox;
         private readonly DataGridView queueGrid;
         private readonly Panel progressTrack;
         private readonly Panel progressFill;
@@ -282,13 +282,13 @@ namespace IiqWorksToolbox
             addButton.Click += delegate { AddCheckedVersionsToQueue(); };
             detailLayout.Controls.Add(addButton, 0, 2);
 
-            detailBox = new TextBox
+            detailBox = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                Multiline = true,
                 ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
+                ScrollBars = RichTextBoxScrollBars.ForcedVertical,
                 WordWrap = true,
+                DetectUrls = true,
                 BackColor = GridColor,
                 ForeColor = TextColor,
                 BorderStyle = BorderStyle.FixedSingle,

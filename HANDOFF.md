@@ -5,7 +5,7 @@ Last updated: 2026-08-03
 ## Repository Snapshot
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `main`
+- Current working branch: `codex/v2-ui-polish`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen milestone file version: `1.12.1.0`
@@ -17,6 +17,27 @@ Last updated: 2026-08-03
   through PR #3 and public as `v1.13.0.0-preview.1`.
 
 ## Current Handoff: V2 Preview Acceptance
+
+### Immediate release handoff: `1.14.0.0`
+
+- The V2 UI candidate is implemented and locally verified: Release build
+  `0/0`, deterministic suite `133/133`, offscreen visual audit P0/P1 `0`, and
+  Preview ZIP config install/uninstall plus EXE+config update/rollback smoke
+  passed.
+- Package/install/update now validate and move the EXE and `.exe.config` as one
+  pair, including paired rollback. The startup DPI compatibility call is
+  required for the immutable public `1.13` updater's first EXE-only upgrade.
+- Publish the source changes through CI first. Then generate the package from a
+  clean `main` with `scripts/release.ps1 -Channel preview -LatestRelease`.
+- Create `v1.14.0.0` as a draft Release, download its assets back, verify exact
+  size/SHA-256/package identity and repeat isolated smoke before publishing it
+  with `draft=false`, `prerelease=false` and GitHub Latest enabled.
+- Only after that verification, update `update/v2-preview.json` with the real
+  public asset metadata in a separate PR. Never modify `update/latest.json`.
+- Finally run the public `1.13.0.0` executable with `--check-update` and require
+  `latestVersion=1.14.0.0`, `updateAvailable=true`, `channel=preview`.
+- Do not launch the real installed application, Sim or Cockpit for these gates;
+  the release and updater checks are fully isolated and command-line driven.
 
 - Public release:
   `https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/tag/v1.13.0.0-preview.1`.

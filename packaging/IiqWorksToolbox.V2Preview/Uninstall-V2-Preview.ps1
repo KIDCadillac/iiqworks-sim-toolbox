@@ -47,6 +47,7 @@ $programsRoot = if ([string]::IsNullOrWhiteSpace($ProgramsOverride)) {
     [IO.Path]::GetFullPath($ProgramsOverride)
 }
 $target = Join-Path $installRoot 'IiqWorksToolbox-V2-Preview.exe'
+$targetConfig = $target + '.config'
 
 $shortcutName = 'iiQWorks ' + (
     -join ([char[]] @(0x63D2, 0x4EF6, 0x5DE5, 0x5177, 0x7BB1))
@@ -67,8 +68,11 @@ foreach ($shortcutPath in $shortcutPaths) {
 
 foreach ($ownedFile in @(
     $target,
+    $targetConfig,
     ($target + '.rollback'),
     ($target + '.new'),
+    ($targetConfig + '.rollback'),
+    ($targetConfig + '.new'),
     (Join-Path $installRoot 'manifest.json'),
     (Join-Path $installRoot 'Uninstall-V2-Preview.ps1')
 )) {
@@ -79,7 +83,13 @@ foreach ($ownedFile in @(
 if (Test-Path -LiteralPath $installRoot -PathType Container) {
     foreach ($ownedPattern in @(
         'IiqWorksToolbox-V2-Preview.exe.rollback.*',
-        'IiqWorksToolbox-V2-Preview.exe.new.*'
+        'IiqWorksToolbox-V2-Preview.exe.new.*',
+        'IiqWorksToolbox-V2-Preview.exe.installing.*',
+        'IiqWorksToolbox-V2-Preview.exe.install-backup.*',
+        'IiqWorksToolbox-V2-Preview.exe.config.rollback.*',
+        'IiqWorksToolbox-V2-Preview.exe.config.new.*',
+        'IiqWorksToolbox-V2-Preview.exe.config.installing.*',
+        'IiqWorksToolbox-V2-Preview.exe.config.install-backup.*'
     )) {
         Get-ChildItem -LiteralPath $installRoot `
             -Filter $ownedPattern `
@@ -103,5 +113,6 @@ if (Test-Path -LiteralPath $installRoot -PathType Container) {
 [pscustomobject] @{
     Channel = 'preview'
     InstallRoot = $installRoot
-    Removed = -not (Test-Path -LiteralPath $target -PathType Leaf)
+    Removed = -not (Test-Path -LiteralPath $target -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $targetConfig -PathType Leaf)
 }

@@ -230,8 +230,10 @@ namespace IiqWorksToolbox
                 true);
             DoubleBuffered = true;
             Text = "iiQWorks.Sim 插件工具箱";
-            ClientSize = new Size(1280, 894);
-            MinimumSize = new Size(1160, 834);
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(1280, 800);
+            MinimumSize = new Size(1160, 680);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.None;
             Padding = new Padding(0);
@@ -239,6 +241,7 @@ namespace IiqWorksToolbox
             ForeColor = TextColor;
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
             Icon = LoadApplicationIcon();
+            Load += delegate { FitInitialSizeToWorkingArea(); };
 
             var topArea = new Panel
             {
@@ -261,8 +264,8 @@ namespace IiqWorksToolbox
             topArea.Controls.Add(titleBar);
 
             var title = NewLabel(
-                "iiQWorks.Sim 插件工具箱",
-                18F,
+                "iiQWorks.Sim 工具箱",
+                17F,
                 FontStyle.Bold,
                 TextColor);
             title.Location = new Point(26, 13);
@@ -270,10 +273,8 @@ namespace IiqWorksToolbox
             header.Controls.Add(title);
 
             subtitleLabel = NewLabel(
-                "自动检测 iiQWorks.Sim " +
-                service.Paths.SimVersionDisplay +
-                " · 许可证 · KOP 配置 · 软件包仓库",
-                9.5F,
+                "KUKA 工程资源管理 · 配置 · 仓库 · 诊断 · 许可证",
+                9F,
                 FontStyle.Regular,
                 MutedColor);
             subtitleLabel.Location = new Point(28, 48);
@@ -910,6 +911,38 @@ namespace IiqWorksToolbox
             };
         }
 
+        private void FitInitialSizeToWorkingArea()
+        {
+            if (previewCaptureMode)
+            {
+                return;
+            }
+
+            var workingArea = Screen.FromControl(this).WorkingArea;
+            var maximumClientWidth = Math.Max(
+                900,
+                workingArea.Width - 48);
+            var maximumClientHeight = Math.Max(
+                600,
+                workingArea.Height - 48);
+            if (MinimumSize.Width > maximumClientWidth ||
+                MinimumSize.Height > maximumClientHeight)
+            {
+                MinimumSize = new Size(
+                    Math.Min(MinimumSize.Width, maximumClientWidth),
+                    Math.Min(MinimumSize.Height, maximumClientHeight));
+            }
+
+            ClientSize = new Size(
+                Math.Min(ClientSize.Width, maximumClientWidth),
+                Math.Min(ClientSize.Height, maximumClientHeight));
+            Location = new Point(
+                workingArea.Left +
+                    Math.Max(0, (workingArea.Width - Width) / 2),
+                workingArea.Top +
+                    Math.Max(0, (workingArea.Height - Height) / 2));
+        }
+
         private async Task CheckForUpdatesAsync(bool silent)
         {
             if (updateCheckRunning || previewCaptureMode)
@@ -935,12 +968,10 @@ namespace IiqWorksToolbox
                     if (!silent)
                     {
                         SetOperationStatus(check.Message, false);
-                        MessageBox.Show(
+                        ToolboxMessageDialog.ShowInformation(
                             this,
-                            check.Message,
                             "检查更新",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning);
+                            check.Message);
                     }
                     return;
                 }
@@ -950,12 +981,10 @@ namespace IiqWorksToolbox
                     if (!silent)
                     {
                         SetOperationStatus(check.Message, true);
-                        MessageBox.Show(
+                        ToolboxMessageDialog.ShowInformation(
                             this,
-                            check.Message,
                             "检查更新",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information);
+                            check.Message);
                     }
                     return;
                 }
@@ -982,13 +1011,12 @@ namespace IiqWorksToolbox
                     Environment.NewLine +
                     Environment.NewLine +
                     "是否下载、校验并安装？安装完成后工具箱会自动重启。";
-                if (MessageBox.Show(
+                if (!ToolboxMessageDialog.Confirm(
                     this,
-                    prompt,
                     "发现新版本",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Information,
-                    MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+                    prompt,
+                    "下载并安装",
+                    "暂不更新"))
                 {
                     SetOperationStatus(
                         "发现新版本 " + check.LatestVersion +
@@ -1017,12 +1045,10 @@ namespace IiqWorksToolbox
                 if (!download.Success)
                 {
                     SetOperationStatus(download.Message, false);
-                    MessageBox.Show(
+                    ToolboxMessageDialog.ShowInformation(
                         this,
-                        download.Message,
                         "更新失败",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                        download.Message);
                     return;
                 }
 
@@ -1032,12 +1058,10 @@ namespace IiqWorksToolbox
                     out launchMessage))
                 {
                     SetOperationStatus(launchMessage, false);
-                    MessageBox.Show(
+                    ToolboxMessageDialog.ShowInformation(
                         this,
-                        launchMessage,
                         "更新失败",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                        launchMessage);
                     return;
                 }
 
@@ -1060,12 +1084,10 @@ namespace IiqWorksToolbox
                 if (!silent)
                 {
                     SetOperationStatus(message, false);
-                    MessageBox.Show(
+                    ToolboxMessageDialog.ShowInformation(
                         this,
-                        message,
                         "更新失败",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                        message);
                 }
             }
             finally
@@ -1979,6 +2001,60 @@ namespace IiqWorksToolbox
             }
         }
 
+        internal bool WorkbenchTrashBetweenPanesForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .TrashBetweenPanesForProbe;
+            }
+        }
+
+        internal bool WorkbenchSourceButtonsEqualForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SourceButtonsEqualForProbe;
+            }
+        }
+
+        internal bool WorkbenchDragThresholdConfiguredForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .DragThresholdConfiguredForProbe;
+            }
+        }
+
+        internal bool WorkbenchTrashAcceptsBoundPackageForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .TrashAcceptsBoundPackageForProbe;
+            }
+        }
+
+        internal bool WorkbenchTrashRejectsCatalogResourceForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .TrashRejectsCatalogResourceForProbe;
+            }
+        }
+
+        internal bool WorkbenchTrashRejectsStalePackageForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .TrashRejectsStalePackageForProbe;
+            }
+        }
+
         internal ResourceCatalogSource WorkbenchSelectedSourceForProbe
         {
             get
@@ -2880,8 +2956,9 @@ namespace IiqWorksToolbox
                     return;
                 }
 
-                var confirmation = MessageBox.Show(
+                var confirmation = ToolboxMessageDialog.Confirm(
                     this,
+                    "确认安装软件包",
                     "软件包：" + manifest.Name + "\r\n" +
                     "软件包版本：" + manifest.Version + "\r\n" +
                     "适配控制器：" +
@@ -2891,11 +2968,9 @@ namespace IiqWorksToolbox
                     "目标配置：" + profile.Name + "\r\n\r\n" +
                     "将通过 KUKA Cockpit 正式安装接口执行。" +
                     "iiQWorks.Sim 必须保持关闭。\r\n\r\n继续安装吗？",
-                    "确认安装软件包",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button2);
-                if (confirmation != DialogResult.Yes)
+                    "继续安装",
+                    "取消");
+                if (!confirmation)
                 {
                     return;
                 }
@@ -2923,18 +2998,18 @@ namespace IiqWorksToolbox
                 return;
             }
 
-            var confirmation = MessageBox.Show(
+            var confirmation = ToolboxMessageDialog.Confirm(
                 this,
+                "确认从当前配置移除",
                 "当前配置：" + profile.Name + "\r\n" +
                 "移除软件包：" + package + "\r\n\r\n" +
                 "只会解除该配置的绑定；中央仓库和源文件保留。" +
                 "工具会先备份完整 .profile。\r\n\r\n" +
                 "依赖此包的其他插件可能无法加载，确定继续吗？",
-                "确认从当前配置移除",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            if (confirmation != DialogResult.Yes)
+                "确认移除",
+                "取消",
+                true);
+            if (!confirmation)
             {
                 return;
             }
@@ -3565,8 +3640,9 @@ namespace IiqWorksToolbox
                             session,
                             memory);
                     }));
-                var confirmation = MessageBox.Show(
+                var confirmation = ToolboxMessageDialog.Confirm(
                     this,
+                    "确认结束 VC 后台进程",
                     "请仅在 VC 工程已经保存并正常关闭后使用。" +
                     Environment.NewLine +
                     "将尝试强制结束以下 VC Engine 实例；任何未保存状态都会永久丢失：" +
@@ -3579,11 +3655,10 @@ namespace IiqWorksToolbox
                     "结束前会再次核对 Windows 用户、精确名称、安装路径和启动时间；任一不匹配都会拒绝。" +
                     Environment.NewLine +
                     "确定要继续吗？",
-                    "确认结束 VC 后台进程",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
-                if (confirmation != DialogResult.Yes)
+                    "确认结束",
+                    "取消",
+                    true);
+                if (!confirmation)
                 {
                     SetOperationStatus(
                         "已取消结束 VC 后台进程，没有执行任何操作。",
@@ -3743,24 +3818,20 @@ namespace IiqWorksToolbox
                 e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
-                MessageBox.Show(
+                ToolboxMessageDialog.ShowInformation(
                     this,
-                    "资源操作正在进行，请等待下载、入库或配置写入完成后再关闭工具箱。",
                     "操作尚未完成",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
+                    "资源操作正在进行，请等待下载、入库或配置写入完成后再关闭工具箱。");
                 return;
             }
             if (visualComponentsStopRunning &&
                 e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
-                MessageBox.Show(
+                ToolboxMessageDialog.ShowInformation(
                     this,
-                    "VC 进程结束操作正在进行，请等待状态复查完成后再关闭工具箱。",
                     "操作尚未完成",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
+                    "VC 进程结束操作正在进行，请等待状态复查完成后再关闭工具箱。");
                 return;
             }
 

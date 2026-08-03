@@ -8,7 +8,7 @@ namespace IiqWorksToolbox
     {
         private const int DialogWidth = 520;
         private const int MinimumDialogHeight = 246;
-        private const int MaximumDialogHeight = 420;
+        private const int MaximumDialogHeight = 520;
         private const int MinimumMessageHeight = 102;
 
         private readonly Button cancelButton;
@@ -24,6 +24,8 @@ namespace IiqWorksToolbox
             Color? dangerousColor)
         {
             Text = title ?? string.Empty;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(DialogWidth, MinimumDialogHeight);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterParent;
@@ -31,7 +33,6 @@ namespace IiqWorksToolbox
             BackColor = ToolboxTheme.Window;
             ForeColor = ToolboxTheme.Text;
             Font = new Font("Microsoft YaHei UI", 9F);
-            AutoScaleMode = AutoScaleMode.Dpi;
 
             var titleBar = new Panel
             {
@@ -89,22 +90,27 @@ namespace IiqWorksToolbox
             };
             Controls.Add(symbolLabel);
 
-            var messageLabel = new Label
+            var messageBox = new TextBox
             {
-                AutoSize = false,
                 Location = new Point(76, 68),
                 Size = new Size(418, MinimumMessageHeight),
                 Text = message ?? string.Empty,
                 ForeColor = ToolboxTheme.Text,
+                BackColor = ToolboxTheme.Window,
                 Font = new Font("Microsoft YaHei UI", 9F),
-                TextAlign = ContentAlignment.TopLeft,
+                Multiline = true,
+                ReadOnly = true,
+                WordWrap = true,
+                ScrollBars = ScrollBars.Vertical,
+                BorderStyle = BorderStyle.None,
+                AccessibleName = "消息内容",
             };
-            Controls.Add(messageLabel);
+            Controls.Add(messageBox);
 
             var measuredMessageHeight = TextRenderer.MeasureText(
-                messageLabel.Text,
-                messageLabel.Font,
-                new Size(messageLabel.Width, MaximumDialogHeight),
+                messageBox.Text,
+                messageBox.Font,
+                new Size(messageBox.Width - 4, MaximumDialogHeight),
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPadding).Height;
             var messageHeight = Math.Max(
                 MinimumMessageHeight,
@@ -114,10 +120,8 @@ namespace IiqWorksToolbox
                     measuredMessageHeight + 8));
             var dialogHeight = MinimumDialogHeight +
                 messageHeight - MinimumMessageHeight;
-            messageLabel.Height = messageHeight;
+            messageBox.Height = messageHeight;
             ClientSize = new Size(DialogWidth, dialogHeight);
-            MinimumSize = Size;
-            MaximumSize = Size;
 
             cancelButton = ToolboxTheme.CreateButton(
                 confirmation ? (cancelText ?? "取消") : (confirmText ?? "知道了"),
@@ -126,6 +130,7 @@ namespace IiqWorksToolbox
                 ? new Point(304, dialogHeight - 56)
                 : new Point(398, dialogHeight - 56);
             cancelButton.Size = new Size(96, 38);
+            cancelButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             cancelButton.DialogResult = confirmation
                 ? DialogResult.No
                 : DialogResult.OK;
@@ -138,6 +143,8 @@ namespace IiqWorksToolbox
                     !dangerous);
                 confirmButton.Location = new Point(410, dialogHeight - 56);
                 confirmButton.Size = new Size(96, 38);
+                confirmButton.Anchor =
+                    AnchorStyles.Bottom | AnchorStyles.Right;
                 confirmButton.DialogResult = DialogResult.Yes;
                 if (dangerous)
                 {

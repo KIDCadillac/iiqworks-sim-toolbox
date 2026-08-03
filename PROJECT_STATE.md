@@ -5,13 +5,13 @@ Last updated: 2026-08-03
 ## Current Position
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `main`
+- Current working branch: `codex/v2-ui-polish`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen V1 milestone: `1.12.1.0`
 - Post-freeze VC cleanup baseline: `1.12.2.0`
-- Public stable release remains `v1.10.0.0` until the V1 candidate passes the
-  remaining user-confirmed live gates and is published with matching assets.
+- GitHub Latest remains `v1.10.0.0` until the verified V2 `1.14.0.0` candidate
+  is published. V1 itself stays frozen and its update manifest is unchanged.
 - The tracked stable update manifest matches the real public `v1.10.0.0` ZIP
   size and SHA-256 and is intentionally unchanged by the V2 release.
 - The V2 shell and product workflow changes are merged into `main` through
@@ -33,6 +33,29 @@ Last updated: 2026-08-03
   checksum-file and isolated package smoke verification before publication.
 - At the user's request, a test copy is installed separately as `V2 Preview`;
   it does not overwrite the existing V1 executable or shortcut target.
+
+## V2 1.14 Latest Candidate
+
+- V2 file version is `1.14.0.0`. The candidate keeps the existing Preview
+  product, channel, executable and installer identities so public `1.13.0.0`
+  clients can upgrade without crossing into the frozen V1 update chain.
+- The configuration workbench is now a three-column horizontal flow: selected
+  configuration on the left, guarded trash/remove action in the middle, and an
+  equal-width local/online repository selector on the right.
+- All custom top-level windows use the 96-DPI baseline and Per-Monitor V2
+  scaling. Configuration, repository, diagnostics, licensing and shared
+  confirmation dialogs have been checked by deterministic offscreen rendering.
+- Release build completed with zero warnings and zero errors. The final
+  deterministic suite is `133/133`; V2 isolated install, config/shortcut,
+  uninstall, update-apply and forced EXE+config rollback package smoke all
+  passed without controlling the real desktop.
+- The DPI sidecar is now covered by package identity, installation, uninstall,
+  online-update staging and paired rollback. A startup-level Per-Monitor V2
+  compatibility call covers the first public `1.13` -> `1.14` upgrade because
+  the immutable `1.13` updater replaces only the executable.
+- GitHub source PR, tag, Release and the verified public `update/v2-preview.json`
+  promotion are not yet complete. Until the public asset is downloaded back and
+  verified, the tracked V2 manifest correctly remains on `1.13.0.0`.
 
 ## Published V2 Preview
 

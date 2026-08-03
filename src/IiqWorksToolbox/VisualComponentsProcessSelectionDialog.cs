@@ -56,6 +56,8 @@ namespace IiqWorksToolbox
             var includesAnotherSession = processItems.Any(item =>
                 item.SessionId != currentSessionId);
             Text = "选择要结束的 VC 后台进程";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -85,7 +87,9 @@ namespace IiqWorksToolbox
                     ? "包含其他 Windows 会话中的实例，可能仍在使用。仅勾选现场确认可结束的项。"
                     : "请选择现场确认已保存、可以强制结束的实例。默认不选择任何进程。",
                 Location = new Point(25, 57),
-                AutoSize = true,
+                AutoSize = false,
+                Size = new Size(642, 30),
+                AutoEllipsis = true,
                 ForeColor = includesAnotherSession
                     ? Color.FromArgb(245, 190, 67)
                     : ToolboxTheme.Muted,
@@ -101,6 +105,11 @@ namespace IiqWorksToolbox
                 ForeColor = ToolboxTheme.Text,
                 BorderStyle = BorderStyle.FixedSingle,
                 IntegralHeight = false,
+                HorizontalScrollbar = true,
+                Anchor = AnchorStyles.Top |
+                    AnchorStyles.Bottom |
+                    AnchorStyles.Left |
+                    AnchorStyles.Right,
             };
             foreach (var process in processItems)
             {
@@ -132,12 +141,14 @@ namespace IiqWorksToolbox
             var cancelButton = ToolboxTheme.CreateButton("取消", false);
             cancelButton.Location = new Point(466, 304);
             cancelButton.Size = new Size(94, 34);
+            cancelButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             cancelButton.DialogResult = DialogResult.Cancel;
             Controls.Add(cancelButton);
 
             continueButton = ToolboxTheme.CreateButton("继续确认", true);
             continueButton.Location = new Point(572, 304);
             continueButton.Size = new Size(94, 34);
+            continueButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             continueButton.Enabled = false;
             continueButton.DialogResult = DialogResult.OK;
             Controls.Add(continueButton);
