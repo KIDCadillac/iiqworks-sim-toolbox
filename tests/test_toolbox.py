@@ -28,6 +28,20 @@ DEFAULT_EXE = (
     / "Release"
     / "IiqWorksToolbox.exe"
 )
+ASSEMBLY_INFO = (
+    REPO_ROOT
+    / "src"
+    / "IiqWorksToolbox"
+    / "Properties"
+    / "AssemblyInfo.cs"
+).read_text(encoding="utf-8")
+CURRENT_FILE_VERSION_MATCH = re.search(
+    r'AssemblyFileVersion\("([0-9]+(?:\.[0-9]+){3})"\)',
+    ASSEMBLY_INFO,
+)
+if CURRENT_FILE_VERSION_MATCH is None:
+    raise RuntimeError("AssemblyFileVersion was not found.")
+CURRENT_FILE_VERSION = CURRENT_FILE_VERSION_MATCH.group(1)
 
 
 class _CockpitRepositoryHandler(BaseHTTPRequestHandler):
@@ -348,6 +362,8 @@ class _UpdateServer:
         package_sha256: str,
         *,
         version: str = "99.0.0.0",
+        channel: str = "preview",
+        file_name: str | None = None,
     ) -> None:
         self.httpd = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -357,13 +373,14 @@ class _UpdateServer:
         self.httpd.package_bytes = package_bytes
         self.httpd.manifest = {
             "schemaVersion": 1,
-            "channel": "stable",
+            "channel": channel,
             "version": version,
             "publishedAtUtc": "2026-07-30T00:00:00Z",
             "releaseUrl": "https://example.invalid/release",
             "notes": ["Automated updater test"],
             "package": {
-                "fileName": f"IiqWorksToolbox-{version}-portable.zip",
+                "fileName": file_name
+                or f"IiqWorksToolbox-{version}-portable.zip",
                 "url": f"http://{host}:{port}/package.zip",
                 "sha256": package_sha256,
                 "size": len(package_bytes),
@@ -848,12 +865,28 @@ $message = $resultType.GetProperty(
     def _build_update_package(
         self,
         *,
-        version: str = "99.0.0.0",
+        version: str | None = None,
+        channel: str = "preview",
+        package_channel: str | None = None,
     ) -> bytes:
+        version = version or CURRENT_FILE_VERSION
         executable = self.exe.read_bytes()
         executable_hash = hashlib.sha256(executable).hexdigest()
         archive_path = self.temp_dir / "update-package.zip"
         root = f"IiqWorksToolbox-{version}-portable"
+        embedded_channel = channel if package_channel is None else package_channel
+        if embedded_channel == "preview":
+            root = f"IiqWorksToolbox-V2-Preview-{version}"
+            executable_name = "IiqWorksToolbox-V2-Preview.exe"
+            installer_name = "Install-V2-Preview.ps1"
+        else:
+            executable_name = "IiqWorksToolbox.exe"
+            installer_name = "Install.ps1"
+        product = (
+            "iiQWorks.Sim Plugin Toolbox V2 Preview"
+            if channel == "preview"
+            else "iiQWorks.Sim Plugin Toolbox"
+        )
         with zipfile.ZipFile(
             archive_path,
             mode="w",
@@ -863,32 +896,37 @@ $message = $resultType.GetProperty(
                 f"{root}/manifest.json",
                 json.dumps(
                     {
-                        "product": "iiQWorks.Sim Plugin Toolbox",
+                        "schemaVersion": 1,
+                        "product": product,
                         "version": version,
+                        "channel": embedded_channel,
                         "targetFramework": ".NET Framework 4.8",
+                        "executableFileName": executable_name,
                         "executableSha256": executable_hash,
                     }
                 ),
             )
             archive.writestr(
-                f"{root}/IiqWorksToolbox.exe",
+                f"{root}/{executable_name}",
                 executable,
             )
             archive.writestr(
-                f"{root}/Install.ps1",
+                f"{root}/{installer_name}",
                 "param([string] $InstallRootOverride)\n",
             )
         return archive_path.read_bytes()
 
     def test_update_check_reports_new_version(self) -> None:
-        package = self._build_update_package()
+        package = self._build_update_package(version="99.0.0.0")
         package_hash = hashlib.sha256(package).hexdigest()
         with _UpdateServer(package, package_hash) as server:
             environment = os.environ.copy()
-            environment["IIQWORKS_TOOLBOX_UPDATE_MANIFEST_URL"] = (
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"
+            ] = (
                 server.manifest_url
             )
-            environment["IIQWORKS_TOOLBOX_UPDATE_ROOT"] = str(
+            environment["IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"] = str(
                 self.temp_dir / "Updates"
             )
             result = self._run(
@@ -900,6 +938,38 @@ $message = $resultType.GetProperty(
         self.assertTrue(payload["success"])
         self.assertTrue(payload["updateAvailable"])
         self.assertEqual(payload["latestVersion"], "99.0.0.0")
+        self.assertEqual(payload["manifest"]["channel"], "preview")
+
+    def test_v2_preview_update_rejects_stable_manifest(self) -> None:
+        package = self._build_update_package(
+            version="99.0.0.0",
+            channel="stable",
+        )
+        package_hash = hashlib.sha256(package).hexdigest()
+        with _UpdateServer(
+            package,
+            package_hash,
+            channel="stable",
+        ) as server:
+            environment = os.environ.copy()
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"
+            ] = (
+                server.manifest_url
+            )
+            environment["IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"] = str(
+                self.temp_dir / "PreviewUpdates"
+            )
+            result = self._run(
+                "--check-update",
+                environment=environment,
+            )
+
+        self.assertEqual(result.returncode, 11, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["success"])
+        self.assertFalse(payload["updateAvailable"])
+        self.assertIsNone(payload["manifest"])
 
     def test_isolated_uninstall_ignores_other_toolbox_installations(
         self,
@@ -924,55 +994,413 @@ $message = $resultType.GetProperty(
         script = (REPO_ROOT / "scripts" / "release.ps1").read_text(
             encoding="utf-8"
         )
+        package_script = (
+            REPO_ROOT / "scripts" / "package-v2-preview.ps1"
+        ).read_text(encoding="utf-8")
 
-        self.assertIn("dist\\candidate-latest.json", script)
+        self.assertNotIn("dist\\candidate-latest.json", script)
+        self.assertIn("dist\\candidate-v2-preview.json", script)
+        self.assertIn("[ValidateSet('preview')]", script)
+        self.assertIn("[Parameter(Mandatory = $true)]", script)
+        self.assertIn("channel = $Channel", script)
+        self.assertIn("package-v2-preview.ps1", script)
+        self.assertNotIn("'package.ps1'", script)
+        self.assertIn("-PackageZip $packagePath", script)
+        self.assertIn("channel = 'preview'", package_script)
+        self.assertIn("Install-V2-Preview.ps1", package_script)
+        self.assertIn("IiqWorksToolbox-V2-Preview.exe", package_script)
         self.assertIn("Release must be generated from a clean Git", script)
+        self.assertIn("Release must be generated from the main branch", script)
+        self.assertIn(
+            "Local main must exactly match origin/main before release",
+            script,
+        )
         self.assertNotIn("[switch] $SkipTests", script)
         self.assertNotIn("update\\latest.json", script)
+
+    def test_v2_preview_package_identity_matches_updater(self) -> None:
+        updater = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "UpdateService.cs"
+        ).read_text(encoding="utf-8")
+        package_script = (
+            REPO_ROOT / "scripts" / "package-v2-preview.ps1"
+        ).read_text(encoding="utf-8")
+
+        expected_product = re.search(
+            r'ExpectedProduct\s*=\s*"([^"]+)";',
+            updater,
+        )
+        packaged_product = re.search(
+            r"product\s*=\s*'([^']+)'",
+            package_script,
+        )
+        self.assertIsNotNone(expected_product)
+        self.assertIsNotNone(packaged_product)
+        self.assertEqual(
+            packaged_product.group(1),
+            expected_product.group(1),
+        )
+        self.assertIn("channel = 'preview'", package_script)
+
+    def test_v2_default_update_channel_is_separate_from_v1_stable(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "UpdateService.cs"
+        ).read_text(encoding="utf-8")
+        stable_manifest = json.loads(
+            (REPO_ROOT / "update" / "latest.json").read_text(
+                encoding="utf-8-sig"
+            )
+        )
+
+        self.assertIn(
+            "main/update/v2-preview.json",
+            source,
+        )
+        self.assertIn(
+            '"IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"',
+            source,
+        )
+        self.assertIn(
+            '"IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"',
+            source,
+        )
+        self.assertNotIn(
+            '"IIQWORKS_TOOLBOX_UPDATE_MANIFEST_URL"',
+            source,
+        )
+        self.assertNotIn(
+            '"IIQWORKS_TOOLBOX_UPDATE_ROOT"',
+            source,
+        )
+        self.assertEqual(stable_manifest["channel"], "stable")
+        self.assertEqual(stable_manifest["version"], "1.10.0.0")
+
+    def test_v2_preview_update_targets_are_fully_isolated_offline(
+        self,
+    ) -> None:
+        program = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "Program.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'options.ContainsKey("self-test-update-channel-isolation")',
+            program,
+        )
+
+        result = self._run(
+            "--self-test-update-channel-isolation",
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        expected_true = {
+            "manifestUrlsDistinct",
+            "cacheRootsDistinct",
+            "installRootsDistinct",
+            "targetExecutablesDistinct",
+            "previewUsesDedicatedInstaller",
+            "stableInstallerNotInvoked",
+            "success",
+        }
+        self.assertTrue(expected_true.issubset(payload), payload)
+        self.assertTrue(
+            all(payload[field] is True for field in expected_true),
+            payload,
+        )
+        self.assertTrue(
+            payload["stableManifestUrl"].endswith("/update/latest.json")
+        )
+        self.assertTrue(
+            payload["previewManifestUrl"].endswith(
+                "/update/v2-preview.json"
+            )
+        )
+        self.assertEqual(
+            Path(payload["stableCacheRoot"]).name,
+            "Updates",
+        )
+        self.assertEqual(
+            Path(payload["previewCacheRoot"]).name,
+            "Updates",
+        )
+        self.assertNotEqual(
+            Path(payload["stableCacheRoot"]).parent.name.lower(),
+            Path(payload["previewCacheRoot"]).parent.name.lower(),
+        )
+        self.assertEqual(
+            Path(payload["stableInstallRoot"]).name,
+            "IiqWorksToolbox",
+        )
+        self.assertEqual(
+            Path(payload["previewInstallRoot"]).name,
+            "IiqWorksToolbox-V2-Preview",
+        )
+        self.assertNotEqual(
+            payload["stableTargetExecutable"].lower(),
+            payload["previewTargetExecutable"].lower(),
+        )
+        self.assertEqual(
+            Path(payload["previewTargetExecutable"]).name,
+            "IiqWorksToolbox-V2-Preview.exe",
+        )
+        self.assertEqual(payload["v1WriteCount"], 0)
+        self.assertEqual(payload["realProcessStartCount"], 0)
+
+    def test_preview_iteration_same_file_version_risk_is_documented(
+        self,
+    ) -> None:
+        release = (REPO_ROOT / "scripts" / "release.ps1").read_text(
+            encoding="utf-8"
+        )
+        updater = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "UpdateService.cs"
+        ).read_text(encoding="utf-8")
+        documentation = "\n".join(
+            (
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / "DECISIONS.md").read_text(encoding="utf-8"),
+            )
+        )
+
+        self.assertIn('"v$version-preview.$PreviewIteration"', release)
+        self.assertIn("version = $version", release)
+        self.assertIn("var available = latest > current;", updater)
+        self.assertRegex(
+            documentation,
+            re.compile(
+                r"preview.{0,160}(?:相同|same).{0,100}"
+                r"(?:文件版本|file version).{0,220}"
+                r"(?:无法|不会|不能|cannot|not).{0,100}"
+                r"(?:更新|update)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        )
 
     def test_update_download_validates_and_extracts_portable_package(
         self,
     ) -> None:
         package = self._build_update_package()
         package_hash = hashlib.sha256(package).hexdigest()
-        with _UpdateServer(package, package_hash) as server:
+        with _UpdateServer(
+            package,
+            package_hash,
+            version=CURRENT_FILE_VERSION,
+        ) as server:
             environment = os.environ.copy()
-            environment["IIQWORKS_TOOLBOX_UPDATE_MANIFEST_URL"] = (
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"
+            ] = (
                 server.manifest_url
             )
-            environment["IIQWORKS_TOOLBOX_UPDATE_ROOT"] = str(
+            environment["IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"] = str(
                 self.temp_dir / "Updates"
             )
             result = self._run(
-                "--download-update",
+                "--validate-update-package",
                 environment=environment,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertTrue(payload["success"])
-        self.assertEqual(payload["version"], "99.0.0.0")
+        self.assertEqual(payload["version"], CURRENT_FILE_VERSION)
         self.assertTrue(Path(payload["packagePath"]).is_file())
         self.assertTrue(Path(payload["executablePath"]).is_file())
         self.assertTrue(Path(payload["installerPath"]).is_file())
+        self.assertEqual(
+            payload["executableSha256"].lower(),
+            hashlib.sha256(Path(payload["executablePath"]).read_bytes())
+            .hexdigest(),
+        )
+        self.assertEqual(
+            Path(payload["installerPath"]).name,
+            "Install-V2-Preview.ps1",
+        )
+
+    def test_preview_install_uses_download_time_executable_hash_anchor(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT / "src" / "IiqWorksToolbox" / "UpdateService.cs"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(
+            "ExecutableSha256 = NormalizeHash(executableHash)",
+            source,
+        )
+        self.assertIn("download.ExecutableSha256", source)
+        self.assertIn(
+            "已验证的 V2 Preview 缓存程序发生变化",
+            source,
+        )
+        self.assertNotIn(
+            "var expectedExecutableHash = ComputeSha256",
+            source,
+        )
+
+    def test_real_v2_preview_zip_is_consumed_by_updater(self) -> None:
+        package_result = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(REPO_ROOT / "scripts" / "package-v2-preview.ps1"),
+                "-SkipBuild",
+            ],
+            cwd=REPO_ROOT,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            package_result.returncode,
+            0,
+            package_result.stderr,
+        )
+        package_paths = sorted(
+            (REPO_ROOT / "dist").glob(
+                "IiqWorksToolbox-V2-Preview-*.zip"
+            ),
+            key=lambda path: path.stat().st_mtime_ns,
+            reverse=True,
+        )
+        self.assertTrue(package_paths)
+        package_path = package_paths[0]
+        package_bytes = package_path.read_bytes()
+        with zipfile.ZipFile(package_path) as archive:
+            manifest_names = [
+                name
+                for name in archive.namelist()
+                if name.endswith("/manifest.json")
+            ]
+            self.assertEqual(len(manifest_names), 1)
+            package_manifest = json.loads(
+                archive.read(manifest_names[0]).decode("utf-8-sig")
+            )
+
+        package_hash = hashlib.sha256(package_bytes).hexdigest()
+        with _UpdateServer(
+            package_bytes,
+            package_hash,
+            version=package_manifest["version"],
+            file_name=package_path.name,
+        ) as server:
+            environment = os.environ.copy()
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"
+            ] = server.manifest_url
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"
+            ] = str(self.temp_dir / "RealPreviewZipUpdates")
+            result = self._run(
+                "--validate-update-package",
+                environment=environment,
+                timeout=30,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"], payload)
+        self.assertEqual(
+            Path(payload["packagePath"]).read_bytes(),
+            package_bytes,
+        )
+        self.assertEqual(
+            Path(payload["executablePath"]).name,
+            "IiqWorksToolbox-V2-Preview.exe",
+        )
+        self.assertEqual(
+            Path(payload["installerPath"]).name,
+            "Install-V2-Preview.ps1",
+        )
+
+    def test_preview_download_rejects_stable_internal_package_channel(
+        self,
+    ) -> None:
+        package = self._build_update_package(
+            channel="preview",
+            package_channel="stable",
+        )
+        package_hash = hashlib.sha256(package).hexdigest()
+        with _UpdateServer(
+            package,
+            package_hash,
+            version=CURRENT_FILE_VERSION,
+            channel="preview",
+        ) as server:
+            environment = os.environ.copy()
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"
+            ] = (
+                server.manifest_url
+            )
+            environment["IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"] = str(
+                self.temp_dir / "PreviewUpdates"
+            )
+            result = self._run(
+                "--validate-update-package",
+                environment=environment,
+            )
+
+        self.assertEqual(result.returncode, 12, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["success"])
 
     def test_update_download_rejects_bad_outer_hash(self) -> None:
         package = self._build_update_package()
-        with _UpdateServer(package, "0" * 64) as server:
+        with _UpdateServer(
+            package,
+            "0" * 64,
+            version=CURRENT_FILE_VERSION,
+        ) as server:
             environment = os.environ.copy()
-            environment["IIQWORKS_TOOLBOX_UPDATE_MANIFEST_URL"] = (
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"
+            ] = (
                 server.manifest_url
             )
-            environment["IIQWORKS_TOOLBOX_UPDATE_ROOT"] = str(
+            environment["IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"] = str(
                 self.temp_dir / "Updates"
             )
             result = self._run(
-                "--download-update",
+                "--validate-update-package",
                 environment=environment,
             )
         self.assertEqual(result.returncode, 12, result.stderr)
         payload = json.loads(result.stdout)
         self.assertFalse(payload["success"])
         self.assertIn("SHA-256", payload["message"])
+
+    def test_update_download_rejects_executable_file_version_mismatch(
+        self,
+    ) -> None:
+        package = self._build_update_package(version="99.0.0.0")
+        package_hash = hashlib.sha256(package).hexdigest()
+        with _UpdateServer(
+            package,
+            package_hash,
+            version="99.0.0.0",
+        ) as server:
+            environment = os.environ.copy()
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL"
+            ] = server.manifest_url
+            environment[
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT"
+            ] = str(self.temp_dir / "WrongExecutableVersionUpdates")
+            result = self._run(
+                "--validate-update-package",
+                environment=environment,
+            )
+
+        self.assertEqual(result.returncode, 12, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["success"])
+        self.assertIn("文件版本", payload["message"])
 
     def _cockpit_fixture(
         self,

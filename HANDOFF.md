@@ -5,7 +5,7 @@ Last updated: 2026-08-03
 ## Repository Snapshot
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `codex/v2-shell`
+- Current working branch: `codex/v2-preview-release`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen milestone file version: `1.12.1.0`
@@ -14,7 +14,29 @@ Last updated: 2026-08-03
 - V1 remains the functional-validation milestone. The V2 application shell,
   horizontal configuration workbench and separate fast-switch page are
   complete locally. The switch-first package-action/dialog correction is also
-  installed in the separate V2 preview; all V2 work remains uncommitted.
+  installed in the separate V2 preview. Those product changes are merged in
+  PR #2; only the current preview-release isolation slice remains uncommitted.
+
+## Current Handoff: V2 Preview Publication
+
+- Publish only V2 Preview `1.13.0.0-preview.1`; do not alter or republish V1.
+- Merge the release-isolation PR and require green CI, then generate the ZIP
+  from the clean merged `main` using `scripts/release.ps1 -Channel preview`.
+- Create a GitHub Prerelease with only the V2 ZIP and `SHA256SUMS.txt`. Download
+  the published ZIP again, validate the GitHub-reported size/digest, package
+  manifest, fixed executable name and isolated install/uninstall smoke.
+- Promote the verified candidate to `update/v2-preview.json` only after the
+  public asset check. Keep `update/latest.json` byte-for-byte unchanged.
+- The V2 updater is fail-closed on channel/product mismatch and writes only to
+  the preview cache/install roots. Its apply script does not invoke V1
+  `Install.ps1`; it also carries the download-time executable hash into apply
+  and restores only the current update's hash-verified unique backup. Package
+  EXE file version must also exactly match the manifest version.
+- Current local baseline: Release `0/0`, full suite `129/129`, V1 smoke passed,
+  the updater consumed the real V2 ZIP, forced post-replacement rollback passed,
+  and synthetic V1 assets remained hash-identical.
+- No GUI automation or real Sim/Cockpit/controller/process mutation is needed
+  for publication validation.
 
 ## Context Reset Contract
 

@@ -52,31 +52,100 @@ namespace IiqWorksToolbox
         public string PackagePath { get; set; }
         public string PackageRoot { get; set; }
         public string ExecutablePath { get; set; }
+        public string ExecutableSha256 { get; set; }
         public string InstallerPath { get; set; }
     }
 
     internal sealed class ToolboxUpdateService
     {
-        internal const string DefaultManifestUrl =
+        internal const string ExpectedProduct =
+            "iiQWorks.Sim Plugin Toolbox V2 Preview";
+        internal const string ExpectedChannel = "preview";
+        internal const string StableManifestUrl =
             "https://raw.githubusercontent.com/" +
             "KIDCadillac/iiqworks-sim-toolbox/main/update/latest.json";
+        internal const string DefaultManifestUrl =
+            "https://raw.githubusercontent.com/" +
+            "KIDCadillac/iiqworks-sim-toolbox/main/update/v2-preview.json";
+        internal const string PreviewExecutableName =
+            "IiqWorksToolbox-V2-Preview.exe";
+        internal const string PreviewInstallerName =
+            "Install-V2-Preview.ps1";
+        internal const string StableProductDirectoryName =
+            "IiqWorksToolbox";
+        internal const string PreviewProductDirectoryName =
+            "IiqWorksToolbox-V2-Preview";
 
         private static readonly HttpClient HttpClient = CreateHttpClient();
         private readonly string manifestUrl;
         private readonly string updateRoot;
+        private readonly string installRoot;
 
         internal ToolboxUpdateService()
         {
             manifestUrl = ReadEnvironment(
-                "IIQWORKS_TOOLBOX_UPDATE_MANIFEST_URL",
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_MANIFEST_URL",
                 DefaultManifestUrl);
             updateRoot = Path.GetFullPath(ReadEnvironment(
-                "IIQWORKS_TOOLBOX_UPDATE_ROOT",
-                Path.Combine(
-                    Environment.GetFolderPath(
-                        Environment.SpecialFolder.LocalApplicationData),
-                    "IiqWorksToolbox",
-                    "Updates")));
+                "IIQWORKS_TOOLBOX_V2_PREVIEW_UPDATE_ROOT",
+                DefaultPreviewUpdateRoot));
+            installRoot = DefaultPreviewInstallRoot;
+        }
+
+        internal static string DefaultStableUpdateRoot
+        {
+            get
+            {
+                return GetDefaultUpdateRoot(
+                    StableProductDirectoryName);
+            }
+        }
+
+        internal static string DefaultPreviewUpdateRoot
+        {
+            get
+            {
+                return GetDefaultUpdateRoot(
+                    PreviewProductDirectoryName);
+            }
+        }
+
+        internal static string DefaultStableInstallRoot
+        {
+            get
+            {
+                return GetDefaultInstallRoot(
+                    StableProductDirectoryName);
+            }
+        }
+
+        internal static string DefaultPreviewInstallRoot
+        {
+            get
+            {
+                return GetDefaultInstallRoot(
+                    PreviewProductDirectoryName);
+            }
+        }
+
+        internal static string DefaultPreviewTargetExecutable
+        {
+            get
+            {
+                return Path.Combine(
+                    DefaultPreviewInstallRoot,
+                    PreviewExecutableName);
+            }
+        }
+
+        internal static bool PreviewApplyScriptInvokesStableInstaller
+        {
+            get
+            {
+                return BuildInstallerScript().IndexOf(
+                    "Install.ps1",
+                    StringComparison.OrdinalIgnoreCase) >= 0;
+            }
         }
 
         internal string CurrentVersion
@@ -220,9 +289,29 @@ namespace IiqWorksToolbox
                 var portableVersion = ReadString(
                     portableManifest,
                     "version");
+                var portableSchemaVersion = ReadString(
+                    portableManifest,
+                    "schemaVersion");
+                var portableProduct = ReadString(
+                    portableManifest,
+                    "product");
+                var portableChannel = ReadString(
+                    portableManifest,
+                    "channel");
                 var executableHash = ReadString(
                     portableManifest,
                     "executableSha256");
+                var executableFileName = ReadString(
+                    portableManifest,
+                    "executableFileName");
+                if (!string.Equals(
+                    portableSchemaVersion,
+                    "1",
+                    StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException(
+                        "便携包清单版本不受支持。");
+                }
                 if (!string.Equals(
                     portableVersion,
                     manifest.Version,
@@ -231,20 +320,51 @@ namespace IiqWorksToolbox
                     throw new InvalidDataException(
                         "便携包版本与更新清单不一致。");
                 }
+                if (!string.Equals(
+                    portableProduct,
+                    ExpectedProduct,
+                    StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException(
+                        "便携包产品标识不匹配，已拒绝安装。");
+                }
+                if (!string.Equals(
+                    portableChannel,
+                    ExpectedChannel,
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException(
+                        "便携包更新通道不是 V2 Preview，已拒绝安装。");
+                }
+                if (!string.Equals(
+                    executableFileName,
+                    PreviewExecutableName,
+                    StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException(
+                        "便携包主程序名称不匹配，已拒绝安装。");
+                }
 
                 var portableRoot = Path.GetDirectoryName(
                     portableManifestPath);
                 var executablePath = Path.Combine(
                     portableRoot,
-                    "IiqWorksToolbox.exe");
+                    PreviewExecutableName);
                 var installerPath = Path.Combine(
                     portableRoot,
-                    "Install.ps1");
+                    PreviewInstallerName);
                 if (!File.Exists(executablePath) ||
                     !File.Exists(installerPath))
                 {
                     throw new InvalidDataException(
                         "更新包缺少主程序或安装脚本。");
+                }
+                if (File.Exists(Path.Combine(
+                    portableRoot,
+                    "Install.ps1")))
+                {
+                    throw new InvalidDataException(
+                        "V2 Preview 更新包包含 V1 安装脚本，已拒绝安装。");
                 }
                 if (!FixedTimeEquals(
                     ComputeSha256(executablePath),
@@ -252,6 +372,22 @@ namespace IiqWorksToolbox
                 {
                     throw new InvalidDataException(
                         "更新包内主程序 SHA-256 校验失败。");
+                }
+                Version manifestVersion;
+                Version executableFileVersion;
+                var executableFileVersionText = FileVersionInfo
+                    .GetVersionInfo(executablePath)
+                    .FileVersion;
+                if (!Version.TryParse(
+                        manifest.Version,
+                        out manifestVersion) ||
+                    !Version.TryParse(
+                        executableFileVersionText,
+                        out executableFileVersion) ||
+                    executableFileVersion != manifestVersion)
+                {
+                    throw new InvalidDataException(
+                        "更新包主程序文件版本与更新清单不一致。");
                 }
 
                 if (progress != null)
@@ -265,6 +401,7 @@ namespace IiqWorksToolbox
                     PackagePath = packagePath,
                     PackageRoot = portableRoot,
                     ExecutablePath = executablePath,
+                    ExecutableSha256 = NormalizeHash(executableHash),
                     InstallerPath = installerPath,
                     Message = "版本 " + manifest.Version +
                         " 已下载并通过完整性校验。",
@@ -288,6 +425,7 @@ namespace IiqWorksToolbox
             if (download == null ||
                 !download.Success ||
                 string.IsNullOrWhiteSpace(download.PackageRoot) ||
+                !File.Exists(download.ExecutablePath) ||
                 !File.Exists(download.InstallerPath))
             {
                 message = "没有可安装且已经校验的更新包。";
@@ -296,11 +434,44 @@ namespace IiqWorksToolbox
 
             try
             {
+                var packageRoot = EnsureChildPath(
+                    updateRoot,
+                    download.PackageRoot);
+                var sourceExecutable = EnsureChildPath(
+                    packageRoot,
+                    download.ExecutablePath);
+                var previewInstaller = EnsureChildPath(
+                    packageRoot,
+                    download.InstallerPath);
+                if (!string.Equals(
+                        Path.GetFileName(sourceExecutable),
+                        PreviewExecutableName,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(
+                        Path.GetFileName(previewInstaller),
+                        PreviewInstallerName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException(
+                        "更新包入口不是 V2 Preview 专用文件，已拒绝安装。");
+                }
+                var expectedExecutableHash = NormalizeHash(
+                    download.ExecutableSha256);
+                if (expectedExecutableHash.Length != 64 ||
+                    !FixedTimeEquals(
+                        ComputeSha256(sourceExecutable),
+                        expectedExecutableHash))
+                {
+                    throw new InvalidDataException(
+                        "已验证的 V2 Preview 缓存程序发生变化，已拒绝安装。");
+                }
                 var currentExecutable = Process.GetCurrentProcess()
                     .MainModule
                     .FileName;
-                var installRoot = ResolveInstallRoot(currentExecutable);
                 Directory.CreateDirectory(installRoot);
+                var targetExecutable = Path.Combine(
+                    installRoot,
+                    PreviewExecutableName);
 
                 var scriptPath = EnsureChildPath(
                     updateRoot,
@@ -323,12 +494,12 @@ namespace IiqWorksToolbox
                     "-ExecutionPolicy Bypass",
                     "-WindowStyle Hidden",
                     "-File " + QuotePowerShellArgument(scriptPath),
-                    "-PackageRoot " +
-                        QuotePowerShellArgument(download.PackageRoot),
-                    "-InstallRoot " +
-                        QuotePowerShellArgument(installRoot),
-                    "-Version " +
-                        QuotePowerShellArgument(download.Version),
+                    "-SourceExecutable " +
+                        QuotePowerShellArgument(sourceExecutable),
+                    "-TargetExecutable " +
+                        QuotePowerShellArgument(targetExecutable),
+                    "-ExpectedSha256 " +
+                        QuotePowerShellArgument(expectedExecutableHash),
                     "-WaitForPid " +
                         Process.GetCurrentProcess().Id.ToString(
                             CultureInfo.InvariantCulture),
@@ -344,7 +515,7 @@ namespace IiqWorksToolbox
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     WindowStyle = ProcessWindowStyle.Hidden,
-                    WorkingDirectory = download.PackageRoot,
+                    WorkingDirectory = packageRoot,
                 });
                 if (process == null)
                 {
@@ -446,6 +617,7 @@ namespace IiqWorksToolbox
         {
             if (manifest == null ||
                 manifest.SchemaVersion != 1 ||
+                string.IsNullOrWhiteSpace(manifest.Channel) ||
                 string.IsNullOrWhiteSpace(manifest.Version) ||
                 manifest.Package == null ||
                 string.IsNullOrWhiteSpace(manifest.Package.Url) ||
@@ -453,6 +625,14 @@ namespace IiqWorksToolbox
             {
                 throw new InvalidDataException(
                     "更新清单缺少必需字段或版本不受支持。");
+            }
+            if (!string.Equals(
+                manifest.Channel,
+                ExpectedChannel,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    "更新清单不是 V2 Preview 通道，已拒绝使用。");
             }
 
             Version parsed;
@@ -590,30 +770,22 @@ namespace IiqWorksToolbox
             return normalizedCandidate;
         }
 
-        private static string ResolveInstallRoot(string currentExecutable)
+        private static string GetDefaultUpdateRoot(string productDirectory)
         {
-            var defaultRoot = Path.GetFullPath(Path.Combine(
+            return Path.GetFullPath(Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.LocalApplicationData),
+                productDirectory,
+                "Updates"));
+        }
+
+        private static string GetDefaultInstallRoot(string productDirectory)
+        {
+            return Path.GetFullPath(Path.Combine(
                 Environment.GetFolderPath(
                     Environment.SpecialFolder.LocalApplicationData),
                 "Programs",
-                "IiqWorksToolbox"));
-            var currentDirectory = Path.GetFullPath(
-                Path.GetDirectoryName(currentExecutable));
-            var currentName = Path.GetFileName(currentExecutable);
-            if (currentName.StartsWith(
-                    "IiqWorksToolbox-",
-                    StringComparison.OrdinalIgnoreCase) &&
-                currentName.EndsWith(
-                    ".exe",
-                    StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(
-                    currentDirectory,
-                    defaultRoot,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return currentDirectory;
-            }
-            return defaultRoot;
+                productDirectory));
         }
 
         private static string BuildInstallerScript()
@@ -621,33 +793,112 @@ namespace IiqWorksToolbox
             return
 @"[CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string] $PackageRoot,
-    [Parameter(Mandatory = $true)][string] $InstallRoot,
-    [Parameter(Mandatory = $true)][string] $Version,
+    [Parameter(Mandatory = $true)][string] $SourceExecutable,
+    [Parameter(Mandatory = $true)][string] $TargetExecutable,
+    [Parameter(Mandatory = $true)][string] $ExpectedSha256,
     [Parameter(Mandatory = $true)][int] $WaitForPid,
     [Parameter(Mandatory = $true)][string] $PreviousExecutable,
-    [Parameter(Mandatory = $true)][string] $LogPath
+    [Parameter(Mandatory = $true)][string] $LogPath,
+    [switch] $SkipRestart,
+    [switch] $ForcePostReplaceFailure
 )
 $ErrorActionPreference = 'Stop'
+$operationId = [Guid]::NewGuid().ToString('N')
+$backup = $TargetExecutable + '.rollback.' + $operationId
+$staged = $TargetExecutable + '.new.' + $operationId
+$hadExistingTarget = Test-Path -LiteralPath $TargetExecutable -PathType Leaf
+$backupCreated = $false
+$replacementStarted = $false
+$previousHash = $null
 try {
     Wait-Process -Id $WaitForPid -Timeout 90 -ErrorAction SilentlyContinue
     if (Get-Process -Id $WaitForPid -ErrorAction SilentlyContinue) {
         throw 'The previous toolbox process did not exit in time.'
     }
-    & (Join-Path $PackageRoot 'Install.ps1') `
-        -InstallRootOverride $InstallRoot
-    $target = Join-Path $InstallRoot ('IiqWorksToolbox-' + $Version + '.exe')
-    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
-        throw ('The updated executable was not installed: ' + $target)
+    if (-not (Test-Path -LiteralPath $SourceExecutable -PathType Leaf)) {
+        throw ('The verified preview executable is missing: ' + $SourceExecutable)
+    }
+    $sourceHash = (Get-FileHash `
+        -LiteralPath $SourceExecutable -Algorithm SHA256).Hash
+    if ($sourceHash -ne $ExpectedSha256) {
+        throw 'The cached V2 Preview executable changed after verification.'
+    }
+    New-Item -ItemType Directory `
+        -Path (Split-Path -Parent $TargetExecutable) -Force | Out-Null
+    if ($hadExistingTarget) {
+        $previousHash = (Get-FileHash `
+            -LiteralPath $TargetExecutable -Algorithm SHA256).Hash
+        Copy-Item -LiteralPath $TargetExecutable -Destination $backup -Force
+        $backupHash = (Get-FileHash `
+            -LiteralPath $backup -Algorithm SHA256).Hash
+        if ($backupHash -ne $previousHash) {
+            throw 'The V2 Preview rollback backup failed SHA-256 validation.'
+        }
+        $backupCreated = $true
+    }
+    Copy-Item -LiteralPath $SourceExecutable -Destination $staged -Force
+    $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    if ($stagedHash -ne $ExpectedSha256) {
+        throw 'The staged V2 Preview executable failed SHA-256 validation.'
+    }
+    $replacementStarted = $true
+    Move-Item -LiteralPath $staged -Destination $TargetExecutable -Force
+    if ($ForcePostReplaceFailure) {
+        throw 'Synthetic post-replacement failure for offline smoke testing.'
+    }
+    $installedHash = (Get-FileHash `
+        -LiteralPath $TargetExecutable -Algorithm SHA256).Hash
+    if ($installedHash -ne $ExpectedSha256) {
+        throw 'The installed V2 Preview executable failed SHA-256 validation.'
     }
     Add-Content -LiteralPath $LogPath `
-        -Value ((Get-Date).ToString('o') + ' update installed: ' + $Version)
-    Start-Process -FilePath $target -WorkingDirectory $InstallRoot
+        -Value ((Get-Date).ToString('o') + ' V2 Preview update installed.')
+    if (-not $SkipRestart) {
+        Start-Process -FilePath $TargetExecutable `
+            -WorkingDirectory (Split-Path -Parent $TargetExecutable)
+    }
     exit 0
 } catch {
-    Add-Content -LiteralPath $LogPath `
-        -Value ((Get-Date).ToString('o') + ' update failed: ' + $_.Exception.Message)
-    if (Test-Path -LiteralPath $PreviousExecutable -PathType Leaf) {
+    $failure = $_.Exception.Message
+    $rollbackFailure = $null
+    try {
+        if (Test-Path -LiteralPath $staged -PathType Leaf) {
+            Remove-Item -LiteralPath $staged -Force
+        }
+        if ($replacementStarted) {
+            if ($backupCreated) {
+                Copy-Item -LiteralPath $backup `
+                    -Destination $TargetExecutable -Force
+                $restoredHash = (Get-FileHash `
+                    -LiteralPath $TargetExecutable -Algorithm SHA256).Hash
+                if ($restoredHash -ne $previousHash) {
+                    throw 'The restored V2 Preview executable hash is invalid.'
+                }
+            } elseif (-not $hadExistingTarget) {
+                if (Test-Path -LiteralPath $TargetExecutable -PathType Leaf) {
+                    Remove-Item -LiteralPath $TargetExecutable -Force
+                }
+                if (Test-Path -LiteralPath $TargetExecutable -PathType Leaf) {
+                    throw 'The failed V2 Preview target could not be removed.'
+                }
+            } else {
+                throw 'No verified rollback backup is available.'
+            }
+        }
+    } catch {
+        $rollbackFailure = $_.Exception.Message
+    }
+    $logMessage = (Get-Date).ToString('o') + ' update failed: ' + $failure
+    if (-not [string]::IsNullOrWhiteSpace($rollbackFailure)) {
+        $logMessage += '; rollback failed: ' + $rollbackFailure
+    }
+    try {
+        Add-Content -LiteralPath $LogPath -Value $logMessage
+    } catch {
+    }
+    if ([string]::IsNullOrWhiteSpace($rollbackFailure) -and
+        -not $SkipRestart -and
+        (Test-Path -LiteralPath $PreviousExecutable -PathType Leaf)) {
         Start-Process -FilePath $PreviousExecutable `
             -WorkingDirectory (Split-Path -Parent $PreviousExecutable)
     }

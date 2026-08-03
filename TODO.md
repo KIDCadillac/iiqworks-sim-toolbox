@@ -38,6 +38,14 @@ Only unfinished work is listed here.
 
 ## P1 - V2 Desktop Acceptance
 
+- [ ] From an existing `1.12.2.0` V2 Preview installation, click `检查更新`
+      and confirm it offers public `1.13.0.0`, installs only into the V2
+      Preview root and restarts the fixed preview executable. Confirm the V1
+      shortcut and executable remain unchanged.
+- [ ] Have one colleague install the GitHub Prerelease ZIP with
+      `Install-V2-Preview.ps1` and report only launch/update success or a
+      sanitized failure message; do not share local paths, profiles or KDM
+      identifiers.
 - [ ] Confirm V2 opens directly on `配置切换` and the horizontal configuration
       workbench keeps visible selection/current markers after refresh.
 - [ ] Visually confirm one dependency-bearing install shows the prerequisite

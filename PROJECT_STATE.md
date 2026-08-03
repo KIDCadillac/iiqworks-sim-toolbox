@@ -5,21 +5,19 @@ Last updated: 2026-08-03
 ## Current Position
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `codex/v2-shell`
+- Current working branch: `codex/v2-preview-release`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen V1 milestone: `1.12.1.0`
-- Local post-freeze VC cleanup hotfix: `1.12.2.0` (working tree only)
+- Post-freeze VC cleanup baseline: `1.12.2.0`
 - Public stable release remains `v1.10.0.0` until the V1 candidate passes the
   remaining user-confirmed live gates and is published with matching assets.
-- The tracked stable update manifest has been restored locally to the real
-  public `v1.10.0.0` ZIP size and SHA-256. This correction is not public until
-  the branch is reviewed and merged.
-- The first bounded V2 shell slice is complete locally on `codex/v2-shell`.
-  The frozen V1 commit and milestone tag remain unchanged.
-- The second bounded V2 slice is complete locally: configuration and resource
-  management now share one horizontal workbench with explicit lifecycle
-  boundaries. It remains uncommitted and unpublished.
+- The tracked stable update manifest matches the real public `v1.10.0.0` ZIP
+  size and SHA-256 and is intentionally unchanged by the V2 release.
+- The V2 shell and product workflow changes are merged into `main` through
+  PR #2. The frozen V1 commit and milestone tag remain unchanged.
+- Configuration and resource management now share one horizontal workbench
+  with explicit lifecycle boundaries; this V2 work is included in merged PR #2.
 - The third bounded V2 slice is complete locally: the legacy fast profile
   switcher is restored as a separate `配置切换` route while package writes
   remain exclusively in `配置管理`. A follow-up makes `配置切换` the first rail
@@ -28,10 +26,44 @@ Last updated: 2026-08-03
   selected after refresh, inactive-profile package actions now lead into an
   explicit switch-first flow, and workbench confirmations use the shared dark
   toolbox dialog instead of native Windows message boxes.
-- The working tree also carries the uncommitted `1.12.2.0` VC cleanup hotfix.
-  Nothing from the V2 slice was committed, pushed or published.
+- The current release slice prepares V2 Preview `1.13.0.0-preview.1`; it is not
+  public until its PR, CI, GitHub Prerelease assets and downloaded-asset
+  verification all complete.
 - At the user's request, a test copy is installed separately as `V2 Preview`;
   it does not overwrite the existing V1 executable or shortcut target.
+
+## V2 Preview Release Candidate
+
+- V2 now reads only `update/v2-preview.json`; V1 continues to read the frozen
+  stable `update/latest.json` entry for public `v1.10.0.0`.
+- Preview cache, install root, executable and installer names are all separate:
+  `%LOCALAPPDATA%\IiqWorksToolbox-V2-Preview\Updates`,
+  `%LOCALAPPDATA%\Programs\IiqWorksToolbox-V2-Preview`,
+  `IiqWorksToolbox-V2-Preview.exe` and `Install-V2-Preview.ps1`.
+- Manifest and package identity checks reject stable-channel or wrong-product
+  artifacts. The generated self-update script copies only the verified V2
+  executable into the fixed preview root and never invokes V1 `Install.ps1`.
+- The embedded executable's real Windows file version must exactly match the
+  preview manifest version; a renamed or stale executable cannot masquerade as
+  a newer release.
+- The executable SHA-256 verified at download time is carried into installation
+  and rechecked before replacement. Each update uses unique staged/rollback
+  files, restores only its own verified backup, verifies rollback read-back and
+  does not restart when rollback fails.
+- The first public preview uses file version `1.13.0.0` so existing local
+  `1.12.2.0` preview builds can detect it. Later preview iterations must also
+  raise the four-part file version; changing only the tag suffix is invisible
+  to `System.Version`.
+- Internal verification before publication: Release build `0` warnings and
+  `0` errors, deterministic suite `129/129`, V1 portable install/uninstall
+  smoke passed, the real V2 ZIP was consumed by the updater, and V2 isolated
+  install/shortcut/uninstall plus injected post-replacement rollback passed.
+  The synthetic V1 file/shortcut hash snapshot remained unchanged.
+- The preview package/release manifest is generated only from a clean tree.
+  The release script requires explicit `preview`, exact clean `main` parity
+  with `origin/main`, and rejects local/origin duplicate tags. The public
+  preview manifest must not be committed until the Prerelease ZIP is downloaded
+  back and its size, SHA-256, internal manifest and smoke result are verified.
 
 ## V1 Implemented Scope
 
@@ -451,7 +483,7 @@ Last updated: 2026-08-03
   The active V2 executable remains the prior `662528`-byte build with SHA-256
   `3DCF36634AC7F7BF749ED0323C8CFA62F55836D5B52072D05A401D10E35FA56A`
   because both V2 and iiQWorks.Sim were open at the deployment boundary.
-- Read-only live status at that boundary showed active profile `KA25230`, five
+- Read-only live status at that boundary showed one active local profile, five
   healthy profiles, an available repository and a real iiQWorks.Sim blocker.
   No profile, Cockpit package, active configuration or process was mutated.
 - V1 remains unchanged with SHA-256

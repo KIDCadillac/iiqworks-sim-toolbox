@@ -28,6 +28,26 @@ Last updated: 2026-08-03
   lifecycle states. Only resources with an explicit capability may be bound to
   a configuration.
 
+### V2 Preview release and update isolation
+
+- Publish V2 as a GitHub Prerelease on a dedicated `preview` channel. Keep V1
+  on `update/latest.json`; V2 reads `update/v2-preview.json`.
+- Use separate cache/install roots, a fixed preview executable name and a
+  dedicated preview installer. The V2 updater must reject stable-channel,
+  wrong-product and V1-installer artifacts and must never invoke V1
+  `Install.ps1`.
+  - Reason: V1 is frozen and may coexist with V2. A shared fallback root or
+    installer could overwrite the stable executable or leave stale shortcuts.
+- Use file version `1.13.0.0` for the first public V2 preview. Every later
+  preview release must increase the four-part file version in addition to its
+  `preview.N` tag suffix.
+  - Reason: update availability uses `System.Version`; a new tag suffix alone
+    cannot make an equal file version appear newer.
+- Generate public update metadata only as an ignored candidate first. Promote
+  it into `update/v2-preview.json` only after the GitHub Prerelease ZIP has
+  been downloaded back and its size, SHA-256, internal identity and isolated
+  install/uninstall smoke have passed.
+
 ### Project memory and context
 
 - Treat `PROJECT_STATE.md`, `HANDOFF.md`, `TODO.md`, and `DECISIONS.md` as the

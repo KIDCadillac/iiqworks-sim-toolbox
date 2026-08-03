@@ -66,24 +66,33 @@
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 python .\tests\test_toolbox.py -v
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -SkipBuild
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke_package.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-v2-preview.ps1 -SkipBuild
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\smoke_v2_preview_package.ps1
 ```
 
-生成发布材料：
+生成 V2 Preview 发布材料：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release.ps1 `
+  -Channel preview -PreviewIteration 1
 ```
 
-该脚本只允许从干净工作树执行，会运行构建、完整测试、便携包安装/卸载冒烟测试，并生成：
+当前 `main` 的发布脚本只接受显式 `-Channel preview`，并要求干净的
+`main` 与 `origin/main` 完全一致；它不会生成 V1 稳定包、稳定标签或
+`candidate-latest.json`。V1 只保留在冻结分支和现有稳定发布中。
 
-- `dist/IiqWorksToolbox-<version>-portable.zip`
+脚本会运行构建、完整测试，并直接解压、校验和安装/卸载冒烟测试最终 ZIP，
+然后生成：
+
+- `dist/IiqWorksToolbox-V2-Preview-<version>.zip`
 - `dist/SHA256SUMS.txt`
-- `dist/candidate-latest.json`
+- `dist/candidate-v2-preview.json`
 
-候选清单不会覆盖稳定通道的 `update/latest.json`。只有 GitHub Release
-资产公开且重新核对 SHA-256、大小和下载地址后，才能单独更新稳定清单。
+该命令生成 `dist/candidate-v2-preview.json`，对应 GitHub Prerelease 标签
+`v<version>-preview.<iteration>`。上传并重新核对公开附件后，才允许将候选
+内容写入 `update/v2-preview.json`；V1 继续读取 `update/latest.json`。
+后续 Preview 发布必须同时提高四段文件版本；仅增加 Preview 迭代号而保持
+相同文件版本时，`System.Version` 比较不会把它识别为可用更新。
 
 ## V1 冻结说明
 
@@ -98,6 +107,8 @@ Cockpit 登录下载、KDM 认证后实时/报告流程和实际结束 VC 进程
 - `scripts/`：构建、打包、安装和发布脚本。
 - `tests/`：命令行集成测试与隔离安装冒烟测试。
 - `update/latest.json`：稳定通道更新清单。
+- `update/v2-preview.json`：V2 Preview 更新清单（仅在已验证 Prerelease
+  资产存在后发布）。
 
 ## 维护与支持
 
