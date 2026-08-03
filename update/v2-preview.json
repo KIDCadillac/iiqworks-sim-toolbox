@@ -1,0 +1,20 @@
+{
+    "schemaVersion":  1,
+    "channel":  "preview",
+    "version":  "1.13.0.0",
+    "publishedAtUtc":  "2026-08-03T12:51:43Z",
+    "releaseUrl":  "https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/tag/v1.13.0.0-preview.1",
+    "package":  {
+                    "fileName":  "IiqWorksToolbox-V2-Preview-1.13.0.0.zip",
+                    "url":  "https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/download/v1.13.0.0-preview.1/IiqWorksToolbox-V2-Preview-1.13.0.0.zip",
+                    "sha256":  "245C3F1BB62FFCE17ACCDFD1AE496A22A7A451937BE225D4993C7B52BF5E8750",
+                    "size":  287722
+                },
+    "targetFramework":  ".NET Framework 4.8",
+    "minimumWindows":  "Windows 10",
+    "notes":  [
+                  "Introduced the V2 task-oriented navigation and fast configuration switching workflow.",
+                  "Added dependency-aware profile package installation with truthful progress and guarded profile CRUD.",
+                  "Separated KDM authentication from user-list authorization while keeping credentials memory-only."
+              ]
+}

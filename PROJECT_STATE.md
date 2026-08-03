@@ -5,7 +5,7 @@ Last updated: 2026-08-03
 ## Current Position
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `codex/v2-preview-release`
+- Current working branch: `main`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen V1 milestone: `1.12.1.0`
@@ -16,6 +16,8 @@ Last updated: 2026-08-03
   size and SHA-256 and is intentionally unchanged by the V2 release.
 - The V2 shell and product workflow changes are merged into `main` through
   PR #2. The frozen V1 commit and milestone tag remain unchanged.
+- V2 Preview release isolation is merged through PR #3. GitHub CI run
+  `30814630920` passed before merge.
 - Configuration and resource management now share one horizontal workbench
   with explicit lifecycle boundaries; this V2 work is included in merged PR #2.
 - The third bounded V2 slice is complete locally: the legacy fast profile
@@ -26,13 +28,13 @@ Last updated: 2026-08-03
   selected after refresh, inactive-profile package actions now lead into an
   explicit switch-first flow, and workbench confirmations use the shared dark
   toolbox dialog instead of native Windows message boxes.
-- The current release slice prepares V2 Preview `1.13.0.0-preview.1`; it is not
-  public until its PR, CI, GitHub Prerelease assets and downloaded-asset
-  verification all complete.
+- V2 Preview `v1.13.0.0-preview.1` is public as a GitHub Prerelease. Its ZIP
+  was downloaded back from the draft release and passed exact size/hash,
+  checksum-file and isolated package smoke verification before publication.
 - At the user's request, a test copy is installed separately as `V2 Preview`;
   it does not overwrite the existing V1 executable or shortcut target.
 
-## V2 Preview Release Candidate
+## Published V2 Preview
 
 - V2 now reads only `update/v2-preview.json`; V1 continues to read the frozen
   stable `update/latest.json` entry for public `v1.10.0.0`.
@@ -54,16 +56,21 @@ Last updated: 2026-08-03
   `1.12.2.0` preview builds can detect it. Later preview iterations must also
   raise the four-part file version; changing only the tag suffix is invisible
   to `System.Version`.
+- Public release: `v1.13.0.0-preview.1`.
+  - ZIP: `IiqWorksToolbox-V2-Preview-1.13.0.0.zip`;
+  - size: `287722` bytes;
+  - SHA-256: `245C3F1BB62FFCE17ACCDFD1AE496A22A7A451937BE225D4993C7B52BF5E8750`;
+  - executable SHA-256: `434DBC2B1AC3444C8EE126AD12038DE86D79F523C39912B83089849A0C401529`.
 - Internal verification before publication: Release build `0` warnings and
   `0` errors, deterministic suite `129/129`, V1 portable install/uninstall
   smoke passed, the real V2 ZIP was consumed by the updater, and V2 isolated
   install/shortcut/uninstall plus injected post-replacement rollback passed.
   The synthetic V1 file/shortcut hash snapshot remained unchanged.
-- The preview package/release manifest is generated only from a clean tree.
+- The preview package/release manifest was generated only from a clean tree.
   The release script requires explicit `preview`, exact clean `main` parity
-  with `origin/main`, and rejects local/origin duplicate tags. The public
-  preview manifest must not be committed until the Prerelease ZIP is downloaded
-  back and its size, SHA-256, internal manifest and smoke result are verified.
+  with `origin/main`, and rejects local/origin duplicate tags. The verified
+  asset metadata is now promoted only to `update/v2-preview.json`; the V1
+  `update/latest.json` file remains unchanged.
 
 ## V1 Implemented Scope
 
