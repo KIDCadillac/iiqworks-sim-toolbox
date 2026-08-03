@@ -47,6 +47,11 @@ Last updated: 2026-08-03
   it into `update/v2-preview.json` only after the GitHub Prerelease ZIP has
   been downloaded back and its size, SHA-256, internal identity and isolated
   install/uninstall smoke have passed.
+- The first immutable public V2 artifact is `v1.13.0.0-preview.1`: ZIP size
+  `287722`, SHA-256
+  `245C3F1BB62FFCE17ACCDFD1AE496A22A7A451937BE225D4993C7B52BF5E8750`.
+  Publish exactly that metadata on the preview manifest; never point V2 at a
+  mutable branch artifact and never move the release tag.
 
 ### Project memory and context
 
