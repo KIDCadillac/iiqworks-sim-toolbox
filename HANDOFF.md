@@ -5,7 +5,7 @@ Last updated: 2026-08-03
 ## Repository Snapshot
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `main` (V2 manifest promotion is in review)
+- Current working branch: `main`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen milestone file version: `1.12.1.0`
@@ -16,7 +16,7 @@ Last updated: 2026-08-03
   merged through PR #2. The isolated preview release/update pipeline is merged
   through PR #3 and public as `v1.13.0.0-preview.1`.
 
-## Current Handoff: V2 Preview Acceptance
+## Current Handoff: V2 1.14 Acceptance
 
 ### Published Latest: `1.14.0.0`
 
@@ -33,12 +33,16 @@ Last updated: 2026-08-03
 - Public Release: `https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/tag/v1.14.0.0`.
 - Public ZIP: `IiqWorksToolbox-V2-Preview-1.14.0.0.zip`, `295055` bytes,
   SHA-256 `815A045B900108AFA8DD928ED56744F0DD1ED6EAF6286D532775D70B79C8FFC1`.
-- Promote exactly that metadata to `update/v2-preview.json` in the current
-  separate PR. Never modify `update/latest.json`.
-- Finally run the public `1.13.0.0` executable with `--check-update` and require
-  `latestVersion=1.14.0.0`, `updateAvailable=true`, `channel=preview`.
+- Manifest PR #6 is merged. Public Raw GitHub returns the verified `1.14.0.0`
+  metadata on channel `preview`; `update/latest.json` remains byte-identical.
+- The real public `1.13.0.0` executable reported `latestVersion=1.14.0.0`,
+  `updateAvailable=true`, `channel=preview`, then downloaded and validated the
+  exact public ZIP in an isolated cache. The public `1.14.0.0` executable
+  reported `updateAvailable=false`.
 - Do not launch the real installed application, Sim or Cockpit for these gates;
   the release and updater checks are fully isolated and command-line driven.
+
+### Previous 1.13 preview record
 
 - Public release:
   `https://github.com/KIDCadillac/iiqworks-sim-toolbox/releases/tag/v1.13.0.0-preview.1`.
@@ -47,7 +51,7 @@ Last updated: 2026-08-03
 - The draft asset was downloaded again and passed GitHub digest/size,
   `SHA256SUMS.txt`, internal identity and final ZIP isolation smoke before the
   release was made public.
-- `update/v2-preview.json` contains only the verified public asset metadata.
+- The `1.13` metadata was superseded by the verified `1.14` public asset.
   `update/latest.json` remains byte-for-byte unchanged for V1.
 - The V2 updater is fail-closed on channel/product mismatch and writes only to
   the preview cache/install roots. Its apply script does not invoke V1
@@ -58,8 +62,8 @@ Last updated: 2026-08-03
   V1 smoke passed,
   the updater consumed the real V2 ZIP, forced post-replacement rollback passed,
   and synthetic V1 assets remained hash-identical.
-- Remaining work is user/colleague acceptance only: exercise update from an
-  existing `1.12.2.0` V2 install and install the public ZIP on another machine.
+- Remaining release work is user/colleague visual acceptance only; the public
+  cross-version discovery and download validation are complete.
 - No GUI automation or real Sim/Cockpit/controller/process mutation is needed
   for publication validation.
 
