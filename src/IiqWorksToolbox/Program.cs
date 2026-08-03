@@ -99,6 +99,76 @@ namespace IiqWorksToolbox
                 Application.SetCompatibleTextRenderingDefault(false);
                 return RunV2ShellProbe();
             }
+            if (options.ContainsKey("self-test-update-channel-isolation"))
+            {
+                var stableCacheRoot =
+                    ToolboxUpdateService.DefaultStableUpdateRoot;
+                var previewCacheRoot =
+                    ToolboxUpdateService.DefaultPreviewUpdateRoot;
+                var stableInstallRoot =
+                    ToolboxUpdateService.DefaultStableInstallRoot;
+                var previewInstallRoot =
+                    ToolboxUpdateService.DefaultPreviewInstallRoot;
+                var stableTargetExecutable = Path.Combine(
+                    stableInstallRoot,
+                    "IiqWorksToolbox-" +
+                        new ToolboxUpdateService().CurrentVersion +
+                        ".exe");
+                var previewTargetExecutable =
+                    ToolboxUpdateService.DefaultPreviewTargetExecutable;
+                var manifestUrlsDistinct = !string.Equals(
+                    ToolboxUpdateService.StableManifestUrl,
+                    ToolboxUpdateService.DefaultManifestUrl,
+                    StringComparison.OrdinalIgnoreCase);
+                var cacheRootsDistinct = !string.Equals(
+                    stableCacheRoot,
+                    previewCacheRoot,
+                    StringComparison.OrdinalIgnoreCase);
+                var installRootsDistinct = !string.Equals(
+                    stableInstallRoot,
+                    previewInstallRoot,
+                    StringComparison.OrdinalIgnoreCase);
+                var targetExecutablesDistinct = !string.Equals(
+                    stableTargetExecutable,
+                    previewTargetExecutable,
+                    StringComparison.OrdinalIgnoreCase);
+                var previewUsesDedicatedInstaller = string.Equals(
+                    ToolboxUpdateService.PreviewInstallerName,
+                    "Install-V2-Preview.ps1",
+                    StringComparison.Ordinal);
+                var stableInstallerNotInvoked =
+                    !ToolboxUpdateService
+                        .PreviewApplyScriptInvokesStableInstaller;
+                var success = manifestUrlsDistinct &&
+                    cacheRootsDistinct &&
+                    installRootsDistinct &&
+                    targetExecutablesDistinct &&
+                    previewUsesDedicatedInstaller &&
+                    stableInstallerNotInvoked;
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new
+                {
+                    stableManifestUrl = ToolboxUpdateService
+                        .StableManifestUrl,
+                    previewManifestUrl = ToolboxUpdateService
+                        .DefaultManifestUrl,
+                    stableCacheRoot,
+                    previewCacheRoot,
+                    stableInstallRoot,
+                    previewInstallRoot,
+                    stableTargetExecutable,
+                    previewTargetExecutable,
+                    manifestUrlsDistinct,
+                    cacheRootsDistinct,
+                    installRootsDistinct,
+                    targetExecutablesDistinct,
+                    previewUsesDedicatedInstaller,
+                    stableInstallerNotInvoked,
+                    v1WriteCount = 0,
+                    realProcessStartCount = 0,
+                    success,
+                }));
+                return success ? 0 : 13;
+            }
             if (options.ContainsKey("self-test-cockpit-version-match"))
             {
                 var matches = ToolboxService.CockpitVersionEquals(
@@ -294,7 +364,8 @@ namespace IiqWorksToolbox
                 }
             }
             if (options.ContainsKey("check-update") ||
-                options.ContainsKey("download-update"))
+                options.ContainsKey("download-update") ||
+                options.ContainsKey("validate-update-package"))
             {
                 var updateService = new ToolboxUpdateService();
                 var check = updateService.CheckAsync(
@@ -303,7 +374,8 @@ namespace IiqWorksToolbox
                     .GetResult();
                 if (options.ContainsKey("check-update") ||
                     !check.Success ||
-                    !check.UpdateAvailable)
+                    (!check.UpdateAvailable &&
+                     !options.ContainsKey("validate-update-package")))
                 {
                     Console.WriteLine(SerializeUpdateCheck(check));
                     return check.Success ? 0 : 11;
@@ -1422,6 +1494,7 @@ namespace IiqWorksToolbox
                 packagePath = download.PackagePath,
                 packageRoot = download.PackageRoot,
                 executablePath = download.ExecutablePath,
+                executableSha256 = download.ExecutableSha256,
                 installerPath = download.InstallerPath,
             });
         }

@@ -26,10 +26,10 @@ jobs:
         shell: powershell
         run: python .\tests\test_toolbox.py -v
 
-      - name: Package
+      - name: Package V2 Preview
         shell: powershell
-        run: .\scripts\package.ps1 -SkipBuild
+        run: .\scripts\package-v2-preview.ps1 -SkipBuild
 
-      - name: Smoke-test portable install
+      - name: Smoke-test V2 Preview isolation
         shell: powershell
-        run: .\tests\smoke_package.ps1
+        run: .\tests\smoke_v2_preview_package.ps1
