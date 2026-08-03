@@ -1448,7 +1448,11 @@ $message = $resultType.GetProperty(
             "--self-test-v2-workbench",
             timeout=15,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.returncode,
+            0,
+            result.stderr + "\nprobe: " + result.stdout,
+        )
         payload = json.loads(result.stdout)
         expected_true_fields = {
             "horizontalLayout",
