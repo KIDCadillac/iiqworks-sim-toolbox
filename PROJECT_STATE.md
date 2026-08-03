@@ -5,7 +5,7 @@ Last updated: 2026-08-03
 ## Current Position
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `main` (V2 manifest promotion is in review)
+- Current working branch: `main`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen V1 milestone: `1.12.1.0`
@@ -58,8 +58,14 @@ Last updated: 2026-08-03
 - Public ZIP: `IiqWorksToolbox-V2-Preview-1.14.0.0.zip`, `295055` bytes,
   SHA-256 `815A045B900108AFA8DD928ED56744F0DD1ED6EAF6286D532775D70B79C8FFC1`.
   GitHub asset digest, checksum file, anonymous public download and the repeated
-  isolated package smoke all match. The V2 manifest promotion is the only
-  remaining publication transaction.
+  isolated package smoke all match.
+- Manifest PR #6 passed CI and is merged. The public Raw V2 manifest returns
+  `1.14.0.0`, while the V1 manifest SHA-256 remains
+  `BE36C2D8219659B53EDF0E997AB4FF7231008C58F11F61F72DBE09011F32E153`.
+- The immutable public `1.13.0.0` executable reported
+  `updateAvailable=true`, downloaded and validated the public `1.14.0.0` ZIP
+  inside an isolated cache. The public `1.14.0.0` executable reports itself up
+  to date. No installed application, Sim or Cockpit process was launched.
 
 ## Published V2 Preview
 
@@ -70,8 +76,9 @@ Last updated: 2026-08-03
   `%LOCALAPPDATA%\Programs\IiqWorksToolbox-V2-Preview`,
   `IiqWorksToolbox-V2-Preview.exe` and `Install-V2-Preview.ps1`.
 - Manifest and package identity checks reject stable-channel or wrong-product
-  artifacts. The generated self-update script copies only the verified V2
-  executable into the fixed preview root and never invokes V1 `Install.ps1`.
+  artifacts. The generated self-update script copies the verified V2
+  executable/config pair into the fixed preview root and never invokes V1
+  `Install.ps1`.
 - The embedded executable's real Windows file version must exactly match the
   preview manifest version; a renamed or stale executable cannot masquerade as
   a newer release.

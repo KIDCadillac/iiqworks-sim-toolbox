@@ -42,9 +42,9 @@ Only unfinished work is listed here.
 - [x] Publish tag `v1.14.0.0` as a non-prerelease GitHub Latest Release only
       after its downloaded ZIP passes exact size/hash, identity, isolated
       install/uninstall and update-rollback smoke verification.
-- [ ] Promote the verified public asset metadata only to
+- [x] Promote the verified public asset metadata only to
       `update/v2-preview.json`; keep `update/latest.json` byte-identical for V1.
-- [ ] Run the public `1.13.0.0` V2 executable with `--check-update` and confirm
+- [x] Run the public `1.13.0.0` V2 executable with `--check-update` and confirm
       it reports public `1.14.0.0` as available on channel `preview`. Also
       confirm the `1.14.0.0` executable reports itself up to date.
 - [ ] Have one colleague install the GitHub Latest ZIP with
