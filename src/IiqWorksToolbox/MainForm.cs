@@ -1961,6 +1961,15 @@ namespace IiqWorksToolbox
             }
         }
 
+        internal bool WorkbenchSplitLayoutFollowsPolicyForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SplitLayoutFollowsPolicyForProbe;
+            }
+        }
+
         internal bool WorkbenchDropTargetsConfiguredForProbe
         {
             get

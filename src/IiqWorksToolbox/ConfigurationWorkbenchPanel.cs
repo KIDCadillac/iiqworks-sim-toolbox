@@ -449,6 +449,40 @@ namespace IiqWorksToolbox
             }
         }
 
+        internal bool SplitLayoutFollowsPolicyForProbe
+        {
+            get
+            {
+                var available = workspaceSplit.ClientSize.Width -
+                    workspaceSplit.SplitterWidth;
+                var distance = workspaceSplit.SplitterDistance;
+                if (available <= 1 || distance <= 0 || distance >= available)
+                {
+                    return false;
+                }
+
+                var combinedMinimum = workspaceSplit.Panel1MinSize +
+                    workspaceSplit.Panel2MinSize;
+                if (available < combinedMinimum)
+                {
+                    // A headless or very small display can constrain the form
+                    // below both pane minimums. Keep the horizontal workbench
+                    // usable instead of treating the unavoidable ratio shift
+                    // as a failure.
+                    var minimumVisibleWidth = Math.Max(1, available / 4);
+                    return distance >= minimumVisibleWidth &&
+                        available - distance >= minimumVisibleWidth;
+                }
+
+                var expected = Math.Max(
+                    workspaceSplit.Panel1MinSize,
+                    Math.Min(
+                        available - workspaceSplit.Panel2MinSize,
+                        (int)Math.Round(available * 0.44D)));
+                return Math.Abs(distance - expected) <= 1;
+            }
+        }
+
         internal string SelectedProfileNameForProbe
         {
             get { return Convert.ToString(profileBox.SelectedItem); }

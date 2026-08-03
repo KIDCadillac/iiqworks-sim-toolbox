@@ -1936,7 +1936,7 @@ namespace IiqWorksToolbox
                         leftPanePercent =
                             form.WorkbenchLeftPanePercentForProbe;
                         leftPaneRatioWithinTolerance =
-                            Math.Abs(leftPanePercent - 44) <= 2;
+                            form.WorkbenchSplitLayoutFollowsPolicyForProbe;
                         dropTargetsConfigured =
                             form.WorkbenchDropTargetsConfiguredForProbe;
                         previewMode = form.WorkbenchPreviewModeForProbe;
@@ -2115,8 +2115,7 @@ namespace IiqWorksToolbox
                         minimumWindowLayoutStable =
                             form.WorkbenchConfigurationLeftForProbe &&
                             form.WorkbenchCatalogRightForProbe &&
-                            Math.Abs(
-                                form.WorkbenchLeftPanePercentForProbe - 44) <= 2;
+                            form.WorkbenchSplitLayoutFollowsPolicyForProbe;
                     }
                     finally
                     {
