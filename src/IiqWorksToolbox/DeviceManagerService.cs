@@ -118,10 +118,24 @@ namespace IiqWorksToolbox
     internal sealed class DeviceManagerUserQueryResult
     {
         internal bool Success { get; set; }
+        internal bool AuthenticationSucceeded { get; set; }
+        internal bool UserListSucceeded { get; set; }
+        internal DeviceManagerAuthenticationFailure Failure { get; set; }
         internal int ExitCode { get; set; }
         internal bool TimedOut { get; set; }
         internal string Message { get; set; }
         internal IList<DeviceManagerInstanceUser> Users { get; set; }
+    }
+
+    internal enum DeviceManagerAuthenticationFailure
+    {
+        None,
+        InvalidCredentials,
+        Throttled,
+        PermissionDenied,
+        Unreachable,
+        TimedOut,
+        CommandFailed,
     }
 
     internal sealed class DeviceManagerSelectionState
@@ -275,6 +289,40 @@ namespace IiqWorksToolbox
             };
         }
 
+        internal IList<string> BuildAuthenticatedUserQueryArguments(
+            DeviceManagerControllerInstance instance,
+            DeviceManagerConnection connection)
+        {
+            ValidateSelectedControllerInstance(instance);
+            ValidateUserQueryCredentials(connection);
+            return new List<string>
+            {
+                "-users",
+                "-show",
+                "-address=" + NormalizeControllerCliAddress(instance.Host),
+                "-username=" + connection.Username.Trim(),
+                "-password=" + connection.Password,
+                "-timeout=20",
+            };
+        }
+
+        internal IList<string> BuildAuthenticationProbeArguments(
+            DeviceManagerControllerInstance instance,
+            DeviceManagerConnection connection)
+        {
+            ValidateSelectedControllerInstance(instance);
+            ValidateUserQueryCredentials(connection);
+            return new List<string>
+            {
+                "-controllers",
+                "-getrealtimeinstance",
+                "-address=" + NormalizeControllerCliAddress(instance.Host),
+                "-username=" + connection.Username.Trim(),
+                "-password=" + connection.Password,
+                "-timeout=20",
+            };
+        }
+
         internal IList<DeviceManagerControllerInstance>
             ParseControllerInstances(DeviceManagerHost host, string output)
         {
@@ -413,6 +461,11 @@ namespace IiqWorksToolbox
             return new DeviceManagerUserQueryResult
             {
                 Success = command.Success,
+                AuthenticationSucceeded = false,
+                UserListSucceeded = command.Success,
+                Failure = command.Success
+                    ? DeviceManagerAuthenticationFailure.None
+                    : ClassifyAuthenticationFailure(command),
                 ExitCode = command.ExitCode,
                 TimedOut = command.TimedOut,
                 Message = command.Success
@@ -424,6 +477,139 @@ namespace IiqWorksToolbox
                     ? ParseInstanceUsers(instance, command.Output)
                     : new List<DeviceManagerInstanceUser>(),
             };
+        }
+
+        internal async Task<DeviceManagerUserQueryResult>
+            QueryInstanceUsersAsync(
+                DeviceManagerControllerInstance instance,
+                DeviceManagerConnection connection)
+        {
+            DeviceManagerCommandResult authenticationCommand;
+            try
+            {
+                authenticationCommand = await RunAsync(
+                    BuildAuthenticationProbeArguments(
+                        instance,
+                        connection),
+                    30,
+                    "authenticate-instance");
+                if (!authenticationCommand.Success)
+                {
+                    var failure = ClassifyAuthenticationFailure(
+                        authenticationCommand);
+                    return new DeviceManagerUserQueryResult
+                    {
+                        Success = false,
+                        AuthenticationSucceeded = false,
+                        UserListSucceeded = false,
+                        Failure = failure,
+                        ExitCode = authenticationCommand.ExitCode,
+                        TimedOut = authenticationCommand.TimedOut,
+                        Message = AuthenticationFailureMessage(failure),
+                        Users = new List<DeviceManagerInstanceUser>(),
+                    };
+                }
+
+                var userCommand = await RunAsync(
+                    BuildAuthenticatedUserQueryArguments(
+                        instance,
+                        connection),
+                    30,
+                    "read-authenticated-instance-users");
+                var userFailure = userCommand.Success
+                    ? DeviceManagerAuthenticationFailure.None
+                    : ClassifyAuthenticationFailure(userCommand);
+                return new DeviceManagerUserQueryResult
+                {
+                    Success = true,
+                    AuthenticationSucceeded = true,
+                    UserListSucceeded = userCommand.Success,
+                    Failure = userFailure,
+                    ExitCode = userCommand.ExitCode,
+                    TimedOut = userCommand.TimedOut,
+                    Message = userCommand.Success
+                        ? "登录验证成功，用户列表查询完成。"
+                        : userFailure ==
+                            DeviceManagerAuthenticationFailure.PermissionDenied
+                            ? "登录验证成功；当前身份无读取用户列表权限。"
+                            : "登录验证成功；用户列表暂时不可用。",
+                    Users = userCommand.Success
+                        ? ParseInstanceUsers(instance, userCommand.Output)
+                        : new List<DeviceManagerInstanceUser>(),
+                };
+            }
+            finally
+            {
+                if (connection != null)
+                {
+                    connection.ClearSecret();
+                }
+            }
+        }
+
+        internal DeviceManagerAuthenticationFailure
+            ClassifyAuthenticationFailure(DeviceManagerCommandResult command)
+        {
+            if (command == null)
+            {
+                return DeviceManagerAuthenticationFailure.CommandFailed;
+            }
+            if (command.TimedOut)
+            {
+                return DeviceManagerAuthenticationFailure.TimedOut;
+            }
+            var output = (command.Output ?? string.Empty).ToLowerInvariant();
+            if (output.Contains("too many failed") ||
+                output.Contains("resume in") ||
+                output.Contains("throttl") ||
+                output.Contains("locked out") ||
+                output.Contains("temporarily locked"))
+            {
+                return DeviceManagerAuthenticationFailure.Throttled;
+            }
+            if (output.Contains("no valid authentication credentials") ||
+                output.Contains("invalid credential") ||
+                output.Contains("unauthenticated") ||
+                output.Contains("login failed"))
+            {
+                return DeviceManagerAuthenticationFailure.InvalidCredentials;
+            }
+            if (output.Contains("permission denied") ||
+                output.Contains("access denied") ||
+                output.Contains("forbidden") ||
+                output.Contains("not authorized"))
+            {
+                return DeviceManagerAuthenticationFailure.PermissionDenied;
+            }
+            if (output.Contains("connection refused") ||
+                output.Contains("unreachable") ||
+                output.Contains("could not connect") ||
+                output.Contains("connection failed") ||
+                output.Contains("unavailable"))
+            {
+                return DeviceManagerAuthenticationFailure.Unreachable;
+            }
+            return DeviceManagerAuthenticationFailure.CommandFailed;
+        }
+
+        private static string AuthenticationFailureMessage(
+            DeviceManagerAuthenticationFailure failure)
+        {
+            switch (failure)
+            {
+                case DeviceManagerAuthenticationFailure.InvalidCredentials:
+                    return "登录凭据未被 KDM 接受。";
+                case DeviceManagerAuthenticationFailure.Throttled:
+                    return "登录尝试已被 KDM 临时限制，请等待后再试。";
+                case DeviceManagerAuthenticationFailure.PermissionDenied:
+                    return "当前身份没有执行登录验证命令的权限。";
+                case DeviceManagerAuthenticationFailure.Unreachable:
+                    return "KDM 当前无法连接到目标。";
+                case DeviceManagerAuthenticationFailure.TimedOut:
+                    return "KDM 登录验证超时。";
+                default:
+                    return "KDM 登录验证失败。";
+            }
         }
 
         internal IList<DeviceManagerHost> DiscoverControllerHosts()
@@ -960,6 +1146,33 @@ namespace IiqWorksToolbox
                     "instance");
             }
             NormalizeControllerCliAddress(instance.Host);
+        }
+
+        private static void ValidateUserQueryCredentials(
+            DeviceManagerConnection connection)
+        {
+            if (connection == null)
+            {
+                throw new ArgumentNullException("connection");
+            }
+            var username = (connection.Username ?? string.Empty).Trim();
+            if (username.Length == 0 ||
+                username.Length > 256 ||
+                username.Any(char.IsControl))
+            {
+                throw new ArgumentException(
+                    "The device username is invalid.",
+                    "connection");
+            }
+            var password = connection.Password ?? string.Empty;
+            if (password.Length == 0 ||
+                password.Length > 1024 ||
+                password.Any(char.IsControl))
+            {
+                throw new ArgumentException(
+                    "The device password is invalid.",
+                    "connection");
+            }
         }
 
         private static IList<string> SplitTableCells(string line)

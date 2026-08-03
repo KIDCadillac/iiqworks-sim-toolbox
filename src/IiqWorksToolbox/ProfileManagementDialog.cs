@@ -122,12 +122,21 @@ namespace IiqWorksToolbox
             confirmButton.DialogResult = DialogResult.OK;
             Controls.Add(confirmButton);
 
-            AcceptButton = confirmButton;
+            // Destructive dialogs require an explicit button click. Pressing
+            // Enter follows the safe cancel path, matching other confirmations.
+            AcceptButton = destructive ? cancelButton : confirmButton;
             CancelButton = cancelButton;
             Shown += delegate
             {
-                nameTextBox.Focus();
-                nameTextBox.SelectAll();
+                if (destructive)
+                {
+                    cancelButton.Focus();
+                }
+                else
+                {
+                    nameTextBox.Focus();
+                    nameTextBox.SelectAll();
+                }
                 ValidateName();
             };
         }

@@ -149,6 +149,7 @@ namespace IiqWorksToolbox
                     try
                     {
                         var manifest = ReadKopManifest(result.TargetFilePath);
+                        result.EmbeddedName = manifest.Name;
                         result.EmbeddedVersionVerified =
                             CockpitVersionEquals(
                                 manifest.Version,

@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated: 2026-08-02
+Last updated: 2026-08-03
 
 ## Active Technical Decisions
 
@@ -18,6 +18,9 @@ Last updated: 2026-08-02
   must never advertise an asset before its public URL and hash are verified.
 - Treat V1 as an immutable behavior baseline for V2. V1 may receive only
   security, corruption-prevention or release-chain fixes after the freeze.
+- Keep the frozen `1.12.1.0` source commit/tag unchanged. Deliver the VC cleanup
+  correction as `1.12.2.0` because it fixes a false rejection and false blocker
+  in the destructive safety boundary; it does not redefine the V1 milestone.
 - Start V2 with an application shell and immutable workspace context while
   hosting existing panels unchanged. Do not combine navigation redesign with
   a backend rewrite.
@@ -38,6 +41,126 @@ Last updated: 2026-08-02
     context compaction from causing repeated work or stale architectural
     assumptions.
 
+### V2 application shell
+
+- Use six stable route IDs: `configuration-switch`, `configuration`,
+  `repository`, `diagnostics`, `licensing` and `settings`. Route identity is
+  semantic and must not depend on tab order or translated display text.
+- Treat local and online repositories as child sources of one repository route.
+  - Reason: source is a filter/provenance property, not a top-level user task.
+- Keep the original six V1 `TabPage` implementations and hide only their legacy
+  top headers. Later V2 pages may rehost proven controls in an additional
+  semantic page, but all selection remains by object identity rather than
+  `SelectedIndex`.
+  - Reason: this provides the new information architecture without combining
+    the migration with a rewrite of tested business panels.
+- Derive the active left-navigation state from the page actually selected.
+  Never highlight a requested route before a guarded selection succeeds.
+  - Reason: the license page can cancel selection pending explicit warning.
+- `WorkspaceContext` is a detached immutable snapshot of strings, scalars and
+  read-only copied collections. It must not retain live service, path, status,
+  profile or package objects.
+  - Reason: UI navigation and later asynchronous resource work need a stable
+    render input that cannot mutate behind the view.
+- Keep normal online repository navigation on the existing refresh lifecycle,
+  but force test/preview navigation offline before simulating a click.
+- Keep the legacy left-side controls instantiated but hidden during this first
+  slice because existing V1 update paths still reference them. Removing those
+  controls is a later cleanup after all dependencies are explicitly migrated.
+- Maintain a deterministic `--self-test-v2-shell` path that creates the real
+  WinForms handle offscreen, clicks the real navigation controls and emits only
+  sanitized invariant results.
+- Keep local V1 and V2 preview executables in separate install roots and expose
+  clearly labelled desktop shortcuts. Never overwrite the V1 target when
+  handing over an uncommitted V2 preview.
+- Treat this as binary/channel separation only, not data isolation. Both builds
+  continue to use the real Sim, Cockpit, repository and toolbox settings, so
+  concurrent write operations are unsupported.
+
+### V2 horizontal configuration workbench
+
+- Use a 44/56 horizontal layout with `我的配置` on the left and one resource
+  catalog on the right. Local/online is a source toggle inside that catalog.
+  - Reason: the main task is moving a resource into an engineering
+    configuration, and the source should remain visible beside the target.
+- Permit drag-in only from a validated local catalog snapshot to the current
+  profile. Online resources must follow download, explicit repository import,
+  local refresh and then profile binding.
+  - Reason: every state transition remains observable and independently
+    recoverable; download success is not installation or configuration proof.
+- Keep non-current profiles read-only and forbid deleting the current profile.
+  Require explicit switching before add/remove work.
+- Do not replace another installed version during drag-in. The operator removes
+  the old version, refreshes the snapshot and adds the new exact version.
+  - Reason: silent replacement hides dependency and compatibility changes.
+- Represent drag data with only an opaque resource ID and revision. Bind that
+  revision to the workbench generation, selected profile, exact business
+  identity and checksum; re-resolve all data after confirmation.
+  - Reason: a stale drag must not authorize a write after profile, catalog or
+    file content changes, and UI-normalized text must not alter KOP identity.
+- Split `ImportKopToRepository` from `BindRepositoryPackageToProfile`.
+  Validate embedded KOP name, compatible exact version and SHA-256 at import;
+  validate current profile and the dragged repository SHA-256 at bind.
+- Hold source KOPs read-only across the Cockpit request, reject ambiguous
+  multi-KOP version directories, and preserve the last-known-good local catalog
+  when refresh fails.
+- Keep the legacy repository panel read-only in V2. All V2 configuration writes
+  pass through the workbench lifecycle and its busy-state gates.
+- Block Sim-version switching, navigation away and user-close while a
+  workbench operation is active.
+  - Reason: configuration context must not change during a confirmed write.
+
+### V2 profile package-action interaction
+
+- Keep non-current profiles read-only at the service and policy layers, but do
+  not disable the operator's route forward. A valid non-current add/remove
+  button or drop gesture opens a switch-first confirmation; the package action
+  must be repeated after the current marker updates.
+  - Reason: Cockpit only mutates the current profile, while a disabled
+    `set current first` control creates an unexplained dead end.
+- Reselect the result after create, clone or rename, but never silently switch
+  it to current.
+  - Reason: the operator should immediately see the object just created while
+    retaining explicit control over the global Sim profile pointer.
+- Carry the exact profile name through workbench clone, rename and delete
+  callbacks. The hidden legacy profile grid is a synchronized view, not an
+  authority for the V2 mutation target.
+- Use `ToolboxMessageDialog` for workbench information and confirmation. The
+  safe/cancel path owns initial focus and Enter/Escape/close; destructive
+  profile deletion requires an explicit click.
+- Wire drop events to both a drop panel and its full-size instruction label.
+  - Reason: every pixel that visually advertises a drop target must behave as
+    that target.
+- Re-read the active profile immediately before the first package-removal
+  backup/write and fail closed if it changed during confirmation.
+  - Reason: add and remove must have equivalent protection against a stale
+    current-profile decision.
+
+### V2 configuration-switch separation
+
+- Give whole-profile switching its own `configuration-switch` route as the
+  first navigation item and default startup page. Place the horizontal
+  configuration workbench directly below it.
+  - Reason: field work needs a fast, low-cognitive-load way to choose an entire
+    proven package combination without entering resource-editing mode.
+- Rehost the existing V1 profile grid and its `SwitchProfile` action instead of
+  reimplementing profile selection or switching semantics.
+  - Reason: the old page already provides exact current/available state,
+    package summaries and the tested Sim/VC blocker boundary.
+- Keep profile create, copy, rename, recoverable delete, location and
+  `恢复上一次` controls on the switch page, but hide direct `.kop` install and
+  package removal there.
+- Provide `编辑配置内容` as the explicit transition back to the horizontal
+  workbench.
+  - Reason: profile-level management and whole-profile switching belong on the
+    quick page, while package download/import/bind/remove must retain one
+    guarded writer lifecycle.
+- Treat the switch page as a navigation peer, not a repository source or a
+  modal dialog. It remains unavailable while the workbench busy gate is active.
+- Do not persist a last-opened route over this default; every normal launch
+  starts at fast switching so an operator can choose the intended package
+  combination before editing resources.
+
 ### Platform
 
 - Keep the application on .NET Framework 4.8 WinForms.
@@ -55,7 +178,22 @@ Last updated: 2026-08-02
 - Only `VisualComponents.Engine` is eligible for forced termination. Launcher, Headless, SimScriptRunner, lookalikes, arbitrary names, process trees, and `taskkill` remain outside the destructive allowlist.
 - Require a default-No warning for a single target. When multiple targets exist, require an explicit default-unselected checklist before the final default-No warning.
 - Permit an explicitly selected same-user Engine from another Windows session because disconnected sessions can retain the leaking Engine process. Label it as `可能仍在使用`; do not infer that a different session is stale.
-- Immediately before `Kill()`, reopen the PID and require: same Windows user SID as the helper, exact process name, exact executable under a detected/bound Sim install root, recorded session, and an exact nonzero start-time fingerprint. Fail closed when any value is missing or unreadable.
+- Immediately before `Kill()`, reopen the PID and require: same Windows user SID as the helper, exact process name, exact executable under an approved root, recorded session, and an exact nonzero start-time fingerprint. Fail closed when any value is missing or unreadable.
+- Approved roots include detected/bound Sim roots plus top-level product
+  directories under Program Files whose names identify iiQWorks.Sim,
+  KUKA.Sim or Visual Components and whose direct child file is exactly
+  `VisualComponents.Engine.exe`. Do not recurse, accept arbitrary roots or
+  follow product-directory reparse points.
+- Treat a process snapshot with zero execution threads as already terminated:
+  do not offer it as a stop target and do not keep configuration switching
+  locked because of that OS process object.
+- Return fixed rejection categories and aggregate counts only. Map elevated
+  helper exit codes to truthful UI explanations and preserve the result across
+  the following status refresh; do not log PID, SID or full path.
+- Keep authorization bound to the current helper identity for this hotfix.
+  Requester-SID binding for alternate-credential UAC is a separate hardening
+  task because the observed field failure reached final target validation and
+  was not an authorization-identity failure.
 - Prefer a same-privilege stop only for one confirmed target. Fall back to a one-time UAC helper when strict local validation cannot complete; bind its authorization to targets, requesting session, and Sim install root, then atomically consume it.
 - Bound destructive work to eight targets, five seconds per process wait, a 70-second helper budget, and a 90-second parent wait. Keep the main UI responsive and prevent user-driven window close until the result is refreshed.
 - Audit only fixed operation names and count/stage summaries. PID, title, path, command line, token, and raw exception text stay out of audit records.
@@ -153,15 +291,33 @@ Last updated: 2026-08-02
 - Capture `kdmc.exe` stdout/stderr as bytes. Decode with strict UTF-8 first and fall back to the Windows system encoding because the vendor console changes encoding behavior with its parent console context.
 - Keep fixture parsing separate from process execution. The fixture CLI is read-only and uses only synthetic data; the live smoke CLI resolves its host from official discovery and emits only status/count/invariant fields.
 - Remove unsupported `-format human` from realtime scaffolding while retaining `-getrealtimeinstance` for the later selected-user/password flow.
-- Use non-editable selectors for host, controller/VRC instance, and instance user. Do not auto-select the first instance/user.
+- Use non-editable selectors for host and controller/VRC instance. Keep the
+  username field editable because KDM requires credentials before it will
+  enumerate users on the current machine. Do not auto-select the first
+  instance or silently assume a username.
 - Give every instance selector item a stable ordinal plus name/container/state. Never display an identifier as the fallback label; use `未命名实例` when the vendor name is absent.
 - Bind selection state by object reference across host -> instance -> user. Clear all downstream selections, password, and target-bound output when an upstream object changes, and reject async results whose captured host/instance is no longer current.
-- Build user discovery as exactly four canonical tokens: `-users`, `-show`, `-address=<selected-instance-host>`, and `-timeout=20`. Do not invent an instance-ID option and do not attach credentials during the unauthenticated discovery phase.
+- Retain the four-token unauthenticated user query only as a sanitized
+  capability probe. The interactive flow builds six canonical combined
+  tokens: `-users`, `-show`, `-address=<selected-instance-host>`,
+  `-username=<entered-user>`, `-password=<current-secret>` and `-timeout=20`.
+  The selected instance owns the address; a credential object cannot redirect
+  the query to a different host. Do not invent an instance-ID option.
 - Treat the vendor user query as host-scoped while binding each parsed `DeviceManagerInstanceUser` to the explicitly selected instance in application memory.
 - Parse the confirmed `### USERS ###` / `USER: <value>` line format, not a table. Ignore `<unknown>`, allow non-control Unicode values, deduplicate case-insensitively, and sort deterministically.
 - Do not expose raw user-query output in the result model, UI, smoke output, or audit log.
-- Select the instance user before enabling password entry; never persist the password. The local KDM currently rejects unauthenticated enumeration, so resolve the official authentication bootstrap in a separate slice instead of silently restoring manual-user fallback.
-- Keep realtime and report actions disabled until authenticated user discovery and target binding are proven.
+- After an instance is selected, accept a known site username before enabling
+  password entry, then authenticate and enumerate users in one command. Clear
+  the command object's secret in `finally`; never persist or audit it. A
+  failed authentication clears the visible password but preserves the typed
+  username for correction.
+- `Administrator` and `Operator` may be shown only as convenient candidates.
+  Official Controller Manager evidence defines them as default roles while an
+  initial user must be created separately, so they are not guaranteed login
+  names.
+- Keep realtime and report actions disabled until the authenticated user query
+  succeeds for the selected instance and the current username/password have
+  not changed. Changing either invalidates the authenticated binding.
 - Detect and version-gate KUKA.DeviceManager independently.
   - Reason: ARP addresses and network adapters do not identify KDM-managed controller instances.
 
@@ -183,13 +339,62 @@ Last updated: 2026-08-02
 - Build and publish only after bounded tests pass; repair CI after core P0 behavior is correct.
 - Never commit local/customer evidence or credentials.
 
+### iiQWorks.Sim profile schema safety
+
+- Treat `OptionProfileConfiguration` as the fixed root of every KUKA Sim
+  `.profile` file.
+- Treat the direct `<Name>` child, not the XML root name, as the profile
+  identity; it must match the filename exactly.
+- Require one direct `<Name>` and one direct `<OptionPackages>` before a profile
+  can be read as healthy, selected, mutated or restored as active.
+- Empty creation writes the complete minimum vendor structure. Clone and rename
+  update only the direct `<Name>` while preserving the fixed root, root
+  attributes and package subtree.
+- Revalidate a switch target immediately before changing `app.config`. A backup
+  restore must validate its referenced profile before and after pointer change.
+- During rename rollback, restore and validate the old file and old active
+  pointer before deleting the new copy. If rollback is incomplete, retain the
+  new valid copy so the active pointer cannot be left dangling.
+- Treat any profile read-back error after package removal as a failed mutation
+  and restore the backup.
+  - Reason: KUKA rejects profiles with a missing or inconsistent direct
+    `<Name>`, which can leave Sim indefinitely waiting during startup.
+
+### V2 profile refresh and Cockpit write readiness
+
+- Treat a successful profile write and a refreshed UI state as two separate
+  events. Register the target with a monotonic refresh ticket and apply its
+  selection/current marker only from an equal-or-newer healthy snapshot.
+- Never infer switch failure from the workbench's cached active-profile value
+  immediately after the write. Return the real `OperationResult`, then confirm
+  the target through read-back.
+- Allow only one pending profile UI action. If read-back temporarily fails,
+  keep it pending and let refresh confirm it without repeating the write.
+  - Reason: status reads are asynchronous and an older in-flight snapshot can
+    otherwise overwrite or falsely reject a successful create/switch.
+- Local KOP import, repository binding and profile installation depend on the
+  Cockpit background service, not on the Cockpit desktop UI being open.
+- Start only the exact KUKA service executable after filename and vendor/product
+  metadata validation. Use hidden, no-shell, no-window startup and serialize
+  concurrent starts.
+- Probe the dynamic loopback endpoint before and after startup, wait a bounded
+  20 seconds, and fail closed before POST on timeout or start failure. Repeat
+  the readiness gate at the final POST boundary and bypass the system proxy for
+  loopback traffic.
+- Keep all dry-run exits before service readiness so deterministic checks never
+  start a process or access live Cockpit endpoints.
+  - Reason: profile/package CRUD must work when Cockpit is closed while still
+    preventing writes to an unready, stale-port or untrusted service.
+
 ## Rejected or Deprecated Approaches
 
 - ARP/NIC/subnet discovery for KDM hosts.
   - Rejected because it surfaces gateways, broadcasts, link-local addresses, and unrelated devices.
 - Treating every detected IP as a controller or diagnostic-report target.
 - Manual free-form instance identifiers as the main user flow.
-- Editable host/user fallbacks and automatic first-instance/first-user selection.
+- Editable host fallbacks and automatic first-instance/first-user selection.
+- Treating localized Controller Manager role labels or title-cased English
+  labels as CLI usernames.
 - Inventing an instance identifier option for `kdmc.exe -users -show`; the vendor command is host-scoped.
 - Treating `users show` output as a table or displaying its raw process output in the diagnostics panel.
 - Falling back from a missing instance display name to its sensitive identifier.
@@ -209,3 +414,127 @@ Last updated: 2026-08-02
 - Calling the desktop VC stop script or embedding its one-time PID.
 - Reusing the broader Sim blocker list as a forced-termination allowlist.
 - Automatically selecting or ending every detected VC Engine instance.
+- Numeric tab indexes as application route identities.
+- Rebuilding V1 panels during the first V2 shell migration.
+- A vertical or stacked configuration/catalog flow that hides the drag source.
+- Treating online download as permission to bind directly into a profile.
+- Implicit same-name version replacement during drag-in.
+- Allowing the legacy repository panel to retain V2 add/remove writers.
+- Using a catalog identifier as the expected embedded KOP name.
+- Resource-only drag revisions that survive profile or catalog-generation
+  changes.
+- Selecting an arbitrary first KOP from an ambiguous repository directory.
+- Duplicating package install/remove writers on the fast configuration-switch
+  page.
+- Forcing whole-profile switching to remain embedded inside the resource drag
+  workbench when operators need a dedicated fast-switch view.
+- Disabling a control whose label says `set current first`; the control must
+  either perform that guarded transition or point to an adjacent action.
+- Resolving V2 profile CRUD targets from a hidden legacy-grid selection.
+- Native Windows `MessageBox` prompts inside the V2 configuration workbench.
+- Treating the text inside a visible drop target as an inert child control.
+- Using a profile name as the `.profile` XML root; the vendor root is fixed and
+  the direct `<Name>` carries the identity.
+- Accepting a parseable profile as healthy without validating its direct
+  `<Name>` and `<OptionPackages>` contract.
+- Reading the workbench's cached active-profile value synchronously after a
+  successful profile switch.
+- Requiring the user to open the Cockpit UI before local KOP import, bind or
+  install operations.
+- Starting the Cockpit UI as a side effect of a local repository/profile write.
+- Allowing a Cockpit POST before the hidden background service readiness probe
+  succeeds.
+
+## V2 KOP Dependency and Progress Decisions
+
+### Resolve prerequisites only from official KOP metadata
+
+- Treat `MetaData.xml` as the source of truth for package prerequisites.
+- Install only supported `Option` dependencies whose
+  `IgnoreDependencyInSimOptionManagement` flag is not true.
+- Keep `Application` dependencies as KRC/KSS/iiQWorks.Sim compatibility
+  evidence; never search for or install them as KOPs.
+  - Reason: this matches the vendor contract and prevents platform ranges from
+    becoming false missing-package errors.
+
+### Fail closed instead of guessing dependency replacements
+
+- Resolve recursively, choose the highest local version satisfying the
+  declared range and emit prerequisites before dependents.
+- A compatible installed package satisfies the requirement. An incompatible
+  installed version, missing candidate, malformed range, cycle or conflicting
+  transitive requirement stops before Cockpit is called.
+- Never remove, upgrade or downgrade an existing package implicitly.
+  - Reason: package replacement is a separate reversible operator decision,
+    while dependency discovery must remain deterministic and non-destructive.
+
+### Use one ordered Cockpit batch and targeted repository reads
+
+- Read and hash only the selected package families, hold every selected KOP
+  read-only across the request, submit one ordered `InstallIntoSim` payload,
+  and verify every resulting profile entry.
+- Do not rescan/hash all unrelated repository packages for a single install.
+  - Reason: the old whole-repository path caused avoidable delay and multiple
+    Cockpit submissions would create partial-order failure states.
+
+### Do not fabricate Cockpit install percentages
+
+- Show determinate progress for local dependency planning, service readiness
+  and profile verification.
+- Show a continuously animated indeterminate bar while the synchronous
+  Cockpit install request is outstanding, then continue deterministically to
+  `100%` only after profile read-back succeeds.
+- Expand the themed confirmation dialog to show the actual prerequisite list
+  and order without clipping.
+  - Reason: there is no proven official install progress stream. An honest
+    activity indicator is more useful than a false numeric percentage.
+
+## KDM Group-Identity Decisions
+
+### Use exact official group login names
+
+- In Controller Manager group-identity mode, use the exact lowercase usernames
+  returned by the official product model: `operator`, `user`, `expert`,
+  `safety-maintenance-technician`, `administrator`, `it-configurator` and
+  `identity-manager`.
+- Keep the username control editable because an installation may instead use
+  individual identities returned only after authenticated access.
+  - Reason: localized role labels and title-cased approximations fail CLI
+    authentication, while hard-coding group identities as the only possible
+    accounts would break individual-user deployments.
+
+### Keep Cockpit and KDM authentication separate
+
+- Never reuse or suggest the Cockpit online-repository account/email as a KDM
+  controller username.
+- Never guess, publish or embed a default group password. Clear a failed secret
+  from the UI and keep all connection secrets memory-only.
+  - Reason: these are separate identity systems, and repeated guessed logins
+    can trigger throttling or lockout without providing diagnostic value.
+
+### Do not use user enumeration as the login gate
+
+- Validate the supplied KDM credentials with the read-only
+  `controllers getrealtimeinstance` command first.
+- Treat `users show` as a best-effort authorization-dependent follow-up. A
+  permission denial or list-endpoint failure after successful authentication
+  must not invalidate the session or disable diagnostic actions.
+  - Reason: KUKA separates user-management rights from normal administrator,
+    operator and diagnostic capabilities. Authentication and authorization are
+    different outcomes.
+
+### Test secrets across a real child-process boundary
+
+- Use a compiled fake `kdmc.exe` in an isolated test directory to verify exact
+  argument transport, result sequencing, secret clearing and output/audit
+  redaction.
+- Include whitespace, quotes, Unicode and backslash characters in the
+  synthetic password, and cover success, permission denial, invalid
+  credentials, throttling and unreachable targets.
+  - Reason: inspecting an argument-builder array cannot prove Windows process
+    quoting or prove that secrets stay out of subprocess results and logs.
+
+### V2-only maintenance boundary
+
+- Freeze V1. Future fixes, deployment and publication work target V2 only
+  unless the user explicitly reverses this decision.

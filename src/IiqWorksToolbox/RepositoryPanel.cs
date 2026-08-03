@@ -23,6 +23,7 @@ namespace IiqWorksToolbox
         private readonly Action refreshAll;
         private readonly Action<string, bool> reportStatus;
         private readonly Action<string> selectSimVersion;
+        private readonly bool readOnlyMode;
         private readonly DataGridView repositoryGrid;
         private readonly TextBox filterTextBox;
         private readonly ComboBox versionComboBox;
@@ -37,12 +38,14 @@ namespace IiqWorksToolbox
             ToolboxService service,
             Action refreshAll,
             Action<string, bool> reportStatus,
-            Action<string> selectSimVersion)
+            Action<string> selectSimVersion,
+            bool readOnlyMode = false)
         {
             this.service = service;
             this.refreshAll = refreshAll;
             this.reportStatus = reportStatus;
             this.selectSimVersion = selectSimVersion;
+            this.readOnlyMode = readOnlyMode;
 
             Dock = DockStyle.Fill;
             Size = new Size(780, 640);
@@ -50,7 +53,7 @@ namespace IiqWorksToolbox
             BorderStyle = BorderStyle.None;
             Font = new Font("Microsoft YaHei UI", 9F);
             var title = NewLabel(
-                "软件包仓库管理",
+                readOnlyMode ? "中央仓库浏览" : "软件包仓库管理",
                 12F,
                 FontStyle.Bold,
                 TextColor);
@@ -257,7 +260,9 @@ namespace IiqWorksToolbox
             Controls.Add(openFolderButton);
 
             var hint = NewLabel(
-                "卸载只解除当前配置绑定；中央仓库文件保留，防止其他配置失效。",
+                readOnlyMode
+                    ? "V2 请在“配置管理”中从本地仓库拖入或移除；此页只读浏览。"
+                    : "卸载只解除当前配置绑定；中央仓库文件保留，防止其他配置失效。",
                 8.2F,
                 FontStyle.Regular,
                 MutedColor);
@@ -265,6 +270,12 @@ namespace IiqWorksToolbox
             hint.Location = new Point(22, 592);
             hint.AutoSize = true;
             Controls.Add(hint);
+            if (readOnlyMode)
+            {
+                profileComboBox.Enabled = false;
+                installButton.Text = "请在配置页添加";
+                uninstallButton.Text = "请在配置页移除";
+            }
         }
 
         internal void RefreshData(ToolboxStatus status)
@@ -464,6 +475,7 @@ namespace IiqWorksToolbox
                     StringComparison.OrdinalIgnoreCase));
 
             installButton.Enabled =
+                !readOnlyMode &&
                 package != null &&
                 string.IsNullOrWhiteSpace(package.Error) &&
                 File.Exists(package.KopPath) &&
@@ -471,6 +483,7 @@ namespace IiqWorksToolbox
                 !alreadyBound &&
                 !blocked;
             uninstallButton.Enabled =
+                !readOnlyMode &&
                 package != null &&
                 package.IsLoadedByActiveProfile &&
                 !blocked;
@@ -481,6 +494,13 @@ namespace IiqWorksToolbox
 
         private async Task InstallSelectedAsync()
         {
+            if (readOnlyMode)
+            {
+                reportStatus(
+                    "V2 仓库浏览页只读；请在配置管理页从本地仓库拖入。",
+                    false);
+                return;
+            }
             var package = SelectedPackage();
             var profile = profileComboBox.SelectedItem as string;
             if (package == null || string.IsNullOrWhiteSpace(profile))
@@ -520,6 +540,13 @@ namespace IiqWorksToolbox
 
         private async Task UninstallSelectedAsync()
         {
+            if (readOnlyMode)
+            {
+                reportStatus(
+                    "V2 仓库浏览页只读；请在配置管理页拖出软件包。",
+                    false);
+                return;
+            }
             var package = SelectedPackage();
             if (package == null || currentStatus == null)
             {
@@ -587,7 +614,7 @@ namespace IiqWorksToolbox
         {
             repositoryGrid.Enabled = !busy;
             versionComboBox.Enabled = !busy;
-            profileComboBox.Enabled = !busy;
+            profileComboBox.Enabled = !busy && !readOnlyMode;
             filterTextBox.Enabled = !busy;
             if (busy)
             {

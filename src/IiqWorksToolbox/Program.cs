@@ -58,6 +58,47 @@ namespace IiqWorksToolbox
         private static int MainCore(string[] args)
         {
             var options = ParseArguments(args);
+            if (options.ContainsKey("self-test-v2-workbench"))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return RunV2WorkbenchProbe();
+            }
+            if (options.ContainsKey("configuration-switch-preview"))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return RunV2ConfigurationSwitchPreviewScreenshot(
+                    GetOption(options, "screenshot"));
+            }
+            if (options.ContainsKey("message-dialog-preview"))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return RunMessageDialogPreviewScreenshot(
+                    GetOption(options, "screenshot"));
+            }
+            if (options.ContainsKey("workbench-preview"))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return RunV2WorkbenchPreviewScreenshot(
+                    GetOption(options, "screenshot"),
+                    string.Equals(
+                        GetOption(options, "workbench-source"),
+                        "online",
+                        StringComparison.OrdinalIgnoreCase),
+                    string.Equals(
+                        GetOption(options, "workbench-profile"),
+                        "inactive",
+                        StringComparison.OrdinalIgnoreCase));
+            }
+            if (options.ContainsKey("self-test-v2-shell"))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return RunV2ShellProbe();
+            }
             if (options.ContainsKey("self-test-cockpit-version-match"))
             {
                 var matches = ToolboxService.CockpitVersionEquals(
@@ -67,8 +108,24 @@ namespace IiqWorksToolbox
                     new JavaScriptSerializer().Serialize(new
                     {
                         matches,
-                    }));
+                }));
                 return 0;
+            }
+            if (options.ContainsKey("self-test-kop-install-planning"))
+            {
+                return RunKopInstallPlanningSelfTest();
+            }
+            if (options.ContainsKey("self-test-kop-install-progress"))
+            {
+                return RunKopInstallProgressSelfTest();
+            }
+            if (options.ContainsKey("self-test-profile-refresh-sequencing"))
+            {
+                return RunProfileRefreshSequencingSelfTest();
+            }
+            if (options.ContainsKey("self-test-cockpit-service-readiness"))
+            {
+                return RunCockpitServiceReadinessSelfTest();
             }
             if (options.ContainsKey("self-test-vc-engine-policy"))
             {
@@ -82,69 +139,159 @@ namespace IiqWorksToolbox
                 const int expectedSession = 7;
                 const long expectedStartTime = 638900000000000000L;
                 var roots = new[] { allowedRoot };
-                Console.WriteLine(new JavaScriptSerializer().Serialize(new
+                var fixtureRoot = Path.Combine(
+                    Path.GetTempPath(),
+                    "iiqworks-vc-policy-" + Guid.NewGuid().ToString("N"));
+                var kukaParent = Path.Combine(fixtureRoot, "KUKA");
+                var visualComponentsParent = Path.Combine(
+                    fixtureRoot,
+                    "Visual Components");
+                var officialIiqWorks = Path.Combine(
+                    kukaParent,
+                    "iiQWorks.Sim 1.3");
+                var officialKukaSim = Path.Combine(
+                    kukaParent,
+                    "KUKA.Sim 4.10");
+                var officialVisualComponents = Path.Combine(
+                    visualComponentsParent,
+                    "Visual Components Premium OLP 4.10");
+                var unrelatedProduct = Path.Combine(
+                    kukaParent,
+                    "Unrelated Product 1.0");
+                var nestedEngineRoot = Path.Combine(
+                    kukaParent,
+                    "KUKA.Sim Nested Test");
+                try
                 {
-                    exactAccepted = VisualComponentsProcessControl
-                        .IsEligibleVisualComponentsEngineTarget(
-                            "VisualComponents.Engine",
-                            executablePath,
-                            expectedSession,
-                            expectedStartTime,
-                            expectedSession,
-                            expectedStartTime,
-                            roots),
-                    similarNameRejected = !VisualComponentsProcessControl
-                        .IsEligibleVisualComponentsEngineTarget(
-                            "VisualComponents.Engine.Launcher",
-                            executablePath,
-                            expectedSession,
-                            expectedStartTime,
-                            expectedSession,
-                            expectedStartTime,
-                            roots),
-                    wrongSessionRejected = !VisualComponentsProcessControl
-                        .IsEligibleVisualComponentsEngineTarget(
-                            "VisualComponents.Engine",
-                            executablePath,
-                            expectedSession + 1,
-                            expectedStartTime,
-                            expectedSession,
-                            expectedStartTime,
-                            roots),
-                    startTimeMismatchRejected = !VisualComponentsProcessControl
-                        .IsEligibleVisualComponentsEngineTarget(
-                            "VisualComponents.Engine",
-                            executablePath,
-                            expectedSession,
-                            expectedStartTime + 1,
-                            expectedSession,
-                            expectedStartTime,
-                            roots),
-                    outsideInstallRejected = !VisualComponentsProcessControl
-                        .IsEligibleVisualComponentsEngineTarget(
-                            "VisualComponents.Engine",
+                    foreach (var root in new[]
+                    {
+                        officialIiqWorks,
+                        officialKukaSim,
+                        officialVisualComponents,
+                        unrelatedProduct,
+                        Path.Combine(nestedEngineRoot, "bin"),
+                    })
+                    {
+                        Directory.CreateDirectory(root);
+                    }
+                    foreach (var root in new[]
+                    {
+                        officialIiqWorks,
+                        officialKukaSim,
+                        officialVisualComponents,
+                        unrelatedProduct,
+                        Path.Combine(nestedEngineRoot, "bin"),
+                    })
+                    {
+                        File.WriteAllBytes(
                             Path.Combine(
-                                Path.GetTempPath(),
-                                "outside",
+                                root,
                                 "VisualComponents.Engine.exe"),
-                            expectedSession,
-                            expectedStartTime,
-                            expectedSession,
-                            expectedStartTime,
-                            roots),
-                    prefixTrapRejected = !VisualComponentsProcessControl
-                        .IsEligibleVisualComponentsEngineTarget(
-                            "VisualComponents.Engine",
-                            Path.Combine(
-                                allowedRoot + "-old",
-                                "VisualComponents.Engine.exe"),
-                            expectedSession,
-                            expectedStartTime,
-                            expectedSession,
-                            expectedStartTime,
-                            roots),
-                }));
-                return 0;
+                            new byte[0]);
+                    }
+
+                    var officialRoots = VisualComponentsProcessControl
+                        .FindOfficialVisualComponentsInstallRoots(new[]
+                        {
+                            kukaParent,
+                            visualComponentsParent,
+                            Path.Combine(fixtureRoot, "Other"),
+                        });
+                    Console.WriteLine(new JavaScriptSerializer().Serialize(new
+                    {
+                        exactAccepted = VisualComponentsProcessControl
+                            .IsEligibleVisualComponentsEngineTarget(
+                                "VisualComponents.Engine",
+                                executablePath,
+                                expectedSession,
+                                expectedStartTime,
+                                expectedSession,
+                                expectedStartTime,
+                                roots),
+                        similarNameRejected = !VisualComponentsProcessControl
+                            .IsEligibleVisualComponentsEngineTarget(
+                                "VisualComponents.Engine.Launcher",
+                                executablePath,
+                                expectedSession,
+                                expectedStartTime,
+                                expectedSession,
+                                expectedStartTime,
+                                roots),
+                        wrongSessionRejected = !VisualComponentsProcessControl
+                            .IsEligibleVisualComponentsEngineTarget(
+                                "VisualComponents.Engine",
+                                executablePath,
+                                expectedSession + 1,
+                                expectedStartTime,
+                                expectedSession,
+                                expectedStartTime,
+                                roots),
+                        startTimeMismatchRejected = !VisualComponentsProcessControl
+                            .IsEligibleVisualComponentsEngineTarget(
+                                "VisualComponents.Engine",
+                                executablePath,
+                                expectedSession,
+                                expectedStartTime + 1,
+                                expectedSession,
+                                expectedStartTime,
+                                roots),
+                        outsideInstallRejected = !VisualComponentsProcessControl
+                            .IsEligibleVisualComponentsEngineTarget(
+                                "VisualComponents.Engine",
+                                Path.Combine(
+                                    Path.GetTempPath(),
+                                    "outside",
+                                    "VisualComponents.Engine.exe"),
+                                expectedSession,
+                                expectedStartTime,
+                                expectedSession,
+                                expectedStartTime,
+                                roots),
+                        prefixTrapRejected = !VisualComponentsProcessControl
+                            .IsEligibleVisualComponentsEngineTarget(
+                                "VisualComponents.Engine",
+                                Path.Combine(
+                                    allowedRoot + "-old",
+                                    "VisualComponents.Engine.exe"),
+                                expectedSession,
+                                expectedStartTime,
+                                expectedSession,
+                                expectedStartTime,
+                                roots),
+                        officialIiqWorksAccepted = officialRoots.Contains(
+                            officialIiqWorks,
+                            StringComparer.OrdinalIgnoreCase),
+                        officialKukaSimAccepted = officialRoots.Contains(
+                            officialKukaSim,
+                            StringComparer.OrdinalIgnoreCase),
+                        officialVisualComponentsAccepted = officialRoots.Contains(
+                            officialVisualComponents,
+                            StringComparer.OrdinalIgnoreCase),
+                        unrelatedProductRejected = !officialRoots.Contains(
+                            unrelatedProduct,
+                            StringComparer.OrdinalIgnoreCase),
+                        nestedEngineRejected = !officialRoots.Contains(
+                            nestedEngineRoot,
+                            StringComparer.OrdinalIgnoreCase),
+                        terminatedSnapshotRejected = !VisualComponentsProcessControl
+                            .ShouldOfferProcessForTermination(true, 1),
+                        zeroThreadSnapshotRejected = !VisualComponentsProcessControl
+                            .ShouldOfferProcessForTermination(false, 0),
+                        activeSnapshotAccepted = VisualComponentsProcessControl
+                            .ShouldOfferProcessForTermination(false, 1),
+                    }));
+                    return 0;
+                }
+                finally
+                {
+                    try
+                    {
+                        Directory.Delete(fixtureRoot, true);
+                    }
+                    catch
+                    {
+                    }
+                }
             }
             if (options.ContainsKey("check-update") ||
                 options.ContainsKey("download-update"))
@@ -243,7 +390,7 @@ namespace IiqWorksToolbox
                     operationResult,
                     null);
                 Console.WriteLine(SerializeResult(operationResult));
-                return operationResult.Success ? 0 : 2;
+                return stopResult.GetHelperExitCode();
             }
 
             if (options.ContainsKey("self-test-device-selection-state"))
@@ -345,6 +492,55 @@ namespace IiqWorksToolbox
                 var users = deviceService.ParseInstanceUsers(
                     instance,
                     userOutput);
+                var fixtureConnection = new DeviceManagerConnection
+                {
+                    Address = "ignored.example.invalid:5999",
+                    Username = "fixture-user",
+                    Password = "fixture-secret",
+                };
+                var authenticatedArguments = deviceService
+                    .BuildAuthenticatedUserQueryArguments(
+                        instance,
+                        fixtureConnection)
+                    .ToArray();
+                var authenticationProbeArguments = deviceService
+                    .BuildAuthenticationProbeArguments(
+                        instance,
+                        fixtureConnection)
+                    .ToArray();
+                var authenticationProbeCredentialsCombined =
+                    authenticationProbeArguments.Any(value =>
+                        value.StartsWith(
+                            "-username=",
+                            StringComparison.Ordinal)) &&
+                    authenticationProbeArguments.Any(value =>
+                        value.StartsWith(
+                            "-password=",
+                            StringComparison.Ordinal));
+                var authenticationProbeUsesRealtime =
+                    authenticationProbeArguments.Contains(
+                        "-controllers") &&
+                    authenticationProbeArguments.Contains(
+                        "-getrealtimeinstance");
+                var authenticationProbeSelectedHostEnforced =
+                    authenticationProbeArguments.Contains(
+                        "-address=" + instance.Host.CliAddress) &&
+                    !authenticationProbeArguments.Any(value => value.Contains(
+                        "ignored.example.invalid"));
+                var credentialOptionsCombined =
+                    authenticatedArguments.Any(value =>
+                        value.StartsWith(
+                            "-username=",
+                            StringComparison.Ordinal)) &&
+                    authenticatedArguments.Any(value =>
+                        value.StartsWith(
+                            "-password=",
+                            StringComparison.Ordinal));
+                var selectedHostEnforced = authenticatedArguments.Contains(
+                    "-address=" + instance.Host.CliAddress) &&
+                    !authenticatedArguments.Any(value => value.Contains(
+                        "ignored.example.invalid"));
+                fixtureConnection.ClearSecret();
                 Console.WriteLine(
                     new JavaScriptSerializer().Serialize(new
                     {
@@ -353,6 +549,17 @@ namespace IiqWorksToolbox
                         userQueryArguments = deviceService
                             .BuildUserQueryArguments(instance)
                             .ToArray(),
+                        authenticatedQueryArgumentCount =
+                            authenticatedArguments.Length,
+                        authenticationProbeArgumentCount =
+                            authenticationProbeArguments.Length,
+                        authenticationProbeCredentialsCombined,
+                        authenticationProbeUsesRealtime,
+                        authenticationProbeSelectedHostEnforced,
+                        credentialOptionsCombined,
+                        selectedHostEnforced,
+                        secretClearedAfterProbe =
+                            fixtureConnection.Password == null,
                         allUsersBoundToSelectedInstance = users.All(user =>
                             object.ReferenceEquals(user.Instance, instance)),
                         users = users.Select(user => user.Name).ToArray(),
@@ -728,6 +935,8 @@ namespace IiqWorksToolbox
                         identifier = item.Identifier,
                         versionRange = item.VersionRange,
                         isSupported = item.IsSupported,
+                        ignoreDependencyInSimOptionManagement =
+                            item.IgnoreDependencyInSimOptionManagement,
                     }).ToArray(),
                 }));
                 return 0;
@@ -1406,6 +1615,218 @@ namespace IiqWorksToolbox
             };
         }
 
+        private static int RunProfileRefreshSequencingSelfTest()
+        {
+            var createSelectedAfterRefresh =
+                VerifyProfileSelectionAfterRefresh("Created_Profile");
+            var cloneSelectedAfterRefresh =
+                VerifyProfileSelectionAfterRefresh("Cloned_Profile");
+            var renameSelectedAfterRefresh =
+                VerifyProfileSelectionAfterRefresh("Renamed_Profile");
+
+            var switchSequencer = new ProfileRefreshSequencer();
+            var staleTicket = switchSequencer.NextTicket();
+            var switchTicket = switchSequencer.NextTicket();
+            switchSequencer.Register(
+                PendingProfileUiActionKind.ConfirmSwitch,
+                "Target_Profile",
+                switchTicket,
+                "switch confirmed");
+
+            var staleStatus = CreateProfileRefreshFixture(
+                "Original_Profile",
+                "Original_Profile",
+                "Target_Profile");
+            var staleAction = switchSequencer.PendingFor(staleTicket);
+            var currentAction = switchSequencer.PendingFor(switchTicket);
+            var staleStateIgnored = staleAction == null &&
+                currentAction != null &&
+                !currentAction.Matches(staleStatus) &&
+                switchSequencer.HasPendingAction;
+
+            var refreshedStatus = CreateProfileRefreshFixture(
+                "Target_Profile",
+                "Original_Profile",
+                "Target_Profile");
+            var switchResultReadAfterRefresh = currentAction != null &&
+                currentAction.Matches(refreshedStatus);
+            if (switchResultReadAfterRefresh)
+            {
+                switchSequencer.Complete(currentAction);
+            }
+            switchResultReadAfterRefresh = switchResultReadAfterRefresh &&
+                !switchSequencer.HasPendingAction;
+            var staleStateNeverReportedAsSwitchFailure =
+                staleStateIgnored && switchResultReadAfterRefresh;
+
+            var success = createSelectedAfterRefresh &&
+                cloneSelectedAfterRefresh &&
+                renameSelectedAfterRefresh &&
+                switchResultReadAfterRefresh &&
+                staleStateNeverReportedAsSwitchFailure;
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new
+            {
+                createSelectedAfterRefresh,
+                cloneSelectedAfterRefresh,
+                renameSelectedAfterRefresh,
+                switchResultReadAfterRefresh,
+                staleStateNeverReportedAsSwitchFailure,
+                realMutationCallCount = 0,
+                success,
+            }));
+            return success ? 0 : 1;
+        }
+
+        private static bool VerifyProfileSelectionAfterRefresh(
+            string targetProfileName)
+        {
+            var sequencer = new ProfileRefreshSequencer();
+            var staleTicket = sequencer.NextTicket();
+            var mutationTicket = sequencer.NextTicket();
+            sequencer.Register(
+                PendingProfileUiActionKind.SelectProfile,
+                targetProfileName,
+                mutationTicket,
+                "selected");
+
+            if (sequencer.PendingFor(staleTicket) != null)
+            {
+                return false;
+            }
+            var action = sequencer.PendingFor(mutationTicket);
+            var refreshed = CreateProfileRefreshFixture(
+                "Original_Profile",
+                "Original_Profile",
+                targetProfileName);
+            if (action == null || !action.Matches(refreshed))
+            {
+                return false;
+            }
+            sequencer.Complete(action);
+            return !sequencer.HasPendingAction;
+        }
+
+        private static ToolboxStatus CreateProfileRefreshFixture(
+            string activeProfile,
+            params string[] profileNames)
+        {
+            var status = new ToolboxStatus
+            {
+                ActiveProfile = activeProfile,
+            };
+            foreach (var profileName in profileNames ?? new string[0])
+            {
+                status.Profiles.Add(new KopProfileInfo
+                {
+                    Name = profileName,
+                });
+            }
+            return status;
+        }
+
+        private static int RunCockpitServiceReadinessSelfTest()
+        {
+            var alreadyReadyStartCount = 0;
+            var alreadyReady = CockpitServiceReadinessPolicy.Ensure(
+                delegate { return true; },
+                delegate
+                {
+                    alreadyReadyStartCount++;
+                    return CockpitServiceStartAttempt.ReadyToWait(
+                        true,
+                        true,
+                        false);
+                },
+                delegate { },
+                2,
+                "timeout");
+            var alreadyReadySucceeded = alreadyReady.Ready &&
+                alreadyReady.PostAllowed &&
+                alreadyReadyStartCount == 0;
+
+            var timeout = CockpitServiceReadinessPolicy.Ensure(
+                delegate { return false; },
+                delegate
+                {
+                    return CockpitServiceStartAttempt.ReadyToWait(
+                        true,
+                        true,
+                        false);
+                },
+                delegate { },
+                2,
+                "deterministic timeout");
+            var timeoutRejected = !timeout.Ready &&
+                !timeout.PostAllowed &&
+                string.Equals(
+                    timeout.Error,
+                    "deterministic timeout",
+                    StringComparison.Ordinal);
+
+            var startFailure = CockpitServiceReadinessPolicy.Ensure(
+                delegate { return false; },
+                delegate
+                {
+                    return CockpitServiceStartAttempt.Fail(
+                        "deterministic start failure");
+                },
+                delegate { },
+                2,
+                "timeout");
+            var startFailureRejected = !startFailure.Ready &&
+                !startFailure.PostAllowed &&
+                string.Equals(
+                    startFailure.Error,
+                    "deterministic start failure",
+                    StringComparison.Ordinal);
+
+            var fakeServiceReady = false;
+            var hiddenStart = CockpitServiceReadinessPolicy.Ensure(
+                delegate { return fakeServiceReady; },
+                delegate
+                {
+                    fakeServiceReady = true;
+                    return CockpitServiceStartAttempt.ReadyToWait(
+                        true,
+                        true,
+                        false);
+                },
+                delegate { },
+                2,
+                "timeout");
+            var hiddenServiceStart = hiddenStart.Ready &&
+                hiddenStart.ServiceStarted &&
+                hiddenStart.HiddenStart &&
+                hiddenStart.PostAllowed;
+            var noCockpitUiStarted =
+                !hiddenStart.CockpitUiStarted &&
+                !timeout.CockpitUiStarted &&
+                !startFailure.CockpitUiStarted;
+            var noPostBeforeReady =
+                !timeout.PostAllowed &&
+                !startFailure.PostAllowed;
+
+            var success = alreadyReadySucceeded &&
+                timeoutRejected &&
+                startFailureRejected &&
+                hiddenServiceStart &&
+                noCockpitUiStarted &&
+                noPostBeforeReady;
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new
+            {
+                alreadyReadySucceeded,
+                timeoutRejected,
+                startFailureRejected,
+                hiddenServiceStart,
+                noCockpitUiStarted,
+                noPostBeforeReady,
+                realProcessStartCount = 0,
+                realNetworkCallCount = 0,
+                success,
+            }));
+            return success ? 0 : 1;
+        }
+
         private static int RunOnlineRefreshProbe(ToolboxService service)
         {
             var refreshCompleted = false;
@@ -1455,6 +1876,908 @@ namespace IiqWorksToolbox
             return refreshCompleted && downloadButtonEnabled ? 0 : 13;
         }
 
+        private static int RunV2WorkbenchProbe()
+        {
+            var fixtureRoot = Path.Combine(
+                Path.GetTempPath(),
+                "iiqworks-v2-workbench-self-test-" +
+                    Guid.NewGuid().ToString("N"));
+            var previousEnvironment = CaptureWorkbenchEnvironment();
+            try
+            {
+                ApplyWorkbenchFixtureEnvironment(fixtureRoot);
+                var paths = CreateWorkbenchFixturePaths(fixtureRoot);
+                var service = new ToolboxService(paths);
+
+                var configurationLeft = false;
+                var catalogRight = false;
+                var leftPanePercent = 0;
+                var leftPaneRatioWithinTolerance = false;
+                var dropTargetsConfigured = false;
+                var previewMode = false;
+                var defaultSource = string.Empty;
+                var sourceSwitchToOnline = false;
+                var sourceReturnsLocal = false;
+                var resourceTokenCreated = false;
+                var currentTokenResolves = false;
+                var dragTokenMinimal = false;
+                var localReadyCode = string.Empty;
+                var onlineOnlyCode = string.Empty;
+                var alreadyBoundCode = string.Empty;
+                var staleCode = string.Empty;
+                var replaceRequiredCode = string.Empty;
+                var removeConfirmationCode = string.Empty;
+                var inactiveProfileDisabledCode = string.Empty;
+                var contextSwitchStaleCode = string.Empty;
+                var replaceRelatedResourceStable = false;
+                var identityWhitespaceDistinct = false;
+                var legacyRepositoryRouteStable = false;
+                var configurationSwitchRouteStable = false;
+                var legacyConfigurationRouteStable = false;
+                var networkCallCount = -1;
+                var mutationCallCount = -1;
+                var localResourceCount = 0;
+                var simVersionLockedDuringOperation = false;
+                var minimumWindowLayoutStable = false;
+
+                using (var form = new MainForm(service))
+                {
+                    form.LoadConfigurationWorkbenchPreview();
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-32000, -32000);
+                    form.ShowInTaskbar = false;
+                    form.Show();
+                    Application.DoEvents();
+                    try
+                    {
+                        configurationLeft =
+                            form.WorkbenchConfigurationLeftForProbe;
+                        catalogRight = form.WorkbenchCatalogRightForProbe;
+                        leftPanePercent =
+                            form.WorkbenchLeftPanePercentForProbe;
+                        leftPaneRatioWithinTolerance =
+                            Math.Abs(leftPanePercent - 44) <= 2;
+                        dropTargetsConfigured =
+                            form.WorkbenchDropTargetsConfiguredForProbe;
+                        previewMode = form.WorkbenchPreviewModeForProbe;
+                        defaultSource = form.WorkbenchSelectedSourceForProbe
+                            .ToString()
+                            .ToLowerInvariant();
+
+                        var localIds =
+                            form.WorkbenchLocalResourceIdsForProbe;
+                        localResourceCount = localIds.Length;
+                        var localReadyId =
+                            ResourceCatalogItem.BuildResourceId(
+                                "kop",
+                                "iiQKA.Vision",
+                                "2.1.0");
+                        var boundId = ResourceCatalogItem.BuildResourceId(
+                            "kop",
+                            "iiQKA.Base",
+                            "1.2.0");
+                        var onlineId = ResourceCatalogItem.BuildResourceId(
+                            "kop",
+                            "preview-vision",
+                            "2.1.0");
+
+                        var localToken =
+                            form.CreateWorkbenchDragTokenForPreview(
+                                localReadyId);
+                        var boundToken =
+                            form.CreateWorkbenchDragTokenForPreview(boundId);
+                        var onlineToken =
+                            form.CreateWorkbenchDragTokenForPreview(onlineId);
+                        resourceTokenCreated =
+                            localToken != null &&
+                            boundToken != null &&
+                            onlineToken != null &&
+                            localIds.Contains(
+                                localReadyId,
+                                StringComparer.Ordinal) &&
+                            localIds.Contains(
+                                boundId,
+                                StringComparer.Ordinal);
+
+                        var tokenProperties = typeof(
+                                ConfigurationResourceDragToken)
+                            .GetProperties(
+                                System.Reflection.BindingFlags.Instance |
+                                System.Reflection.BindingFlags.Public |
+                                System.Reflection.BindingFlags.NonPublic)
+                            .Select(property => property.Name)
+                            .OrderBy(name => name, StringComparer.Ordinal)
+                            .ToArray();
+                        dragTokenMinimal = tokenProperties.SequenceEqual(
+                            new[] { "ResourceId", "Revision" });
+
+                        if (localToken != null)
+                        {
+                            var decision =
+                                form.EvaluateWorkbenchAddForPreview(
+                                    localToken.ResourceId,
+                                    localToken.Revision);
+                            localReadyCode = decision.Code;
+                            resourceTokenCreated =
+                                resourceTokenCreated &&
+                                decision.Allowed &&
+                                decision.RequiresConfirmation;
+                            currentTokenResolves =
+                                form.WorkbenchTokenResolvesForPreview(
+                                    localToken.ResourceId,
+                                    localToken.Revision);
+
+                            var staleDecision =
+                                form.EvaluateWorkbenchAddForPreview(
+                                localToken.ResourceId,
+                                localToken.Revision + "-stale");
+                            staleCode = staleDecision.Code;
+                        }
+                        if (onlineToken != null)
+                        {
+                            onlineOnlyCode =
+                                form.EvaluateWorkbenchAddForPreview(
+                                    onlineToken.ResourceId,
+                                    onlineToken.Revision).Code;
+                        }
+                        if (boundToken != null)
+                        {
+                            alreadyBoundCode =
+                                form.EvaluateWorkbenchAddForPreview(
+                                    boundToken.ResourceId,
+                                    boundToken.Revision).Code;
+                            removeConfirmationCode =
+                                form.EvaluateWorkbenchRemoveForPreview(
+                                    boundToken.ResourceId,
+                                    boundToken.Revision).Code;
+                        }
+
+                        sourceSwitchToOnline =
+                            form.SelectWorkbenchSourceForPreview(
+                                ResourceCatalogSource.Online) &&
+                            form.WorkbenchSelectedSourceForProbe ==
+                                ResourceCatalogSource.Online;
+                        sourceReturnsLocal =
+                            form.SelectWorkbenchSourceForPreview(
+                                ResourceCatalogSource.Local) &&
+                            form.WorkbenchSelectedSourceForProbe ==
+                                ResourceCatalogSource.Local;
+
+                        var inactiveSelected =
+                            form.SelectWorkbenchProfileForPreview(
+                                "commissioning-cell");
+                        Application.DoEvents();
+                        var inactiveToken =
+                            form.CreateWorkbenchDragTokenForPreview(
+                                localReadyId);
+                        if (inactiveSelected && inactiveToken != null)
+                        {
+                            inactiveProfileDisabledCode =
+                                form.EvaluateWorkbenchAddForPreview(
+                                    inactiveToken.ResourceId,
+                                    inactiveToken.Revision).Code;
+                        }
+                        form.SelectWorkbenchProfileForPreview(
+                            "pipeline-simulator");
+                        Application.DoEvents();
+                        if (localToken != null)
+                        {
+                            contextSwitchStaleCode =
+                                form.EvaluateWorkbenchAddForPreview(
+                                    localToken.ResourceId,
+                                    localToken.Revision).Code;
+                        }
+
+                        legacyRepositoryRouteStable =
+                            form.PerformV2RouteClickForPreview(
+                                AppRoute.RepositoryId,
+                                RepositorySource.Local) &&
+                            string.Equals(
+                                form.ActiveRouteId,
+                                AppRoute.RepositoryId,
+                                StringComparison.Ordinal) &&
+                            form.ActiveRouteHostsExpectedV1Page &&
+                            form.NavigationSelectionMatchesCurrentPage;
+                        configurationSwitchRouteStable =
+                            form.PerformV2RouteClickForPreview(
+                                AppRoute.ConfigurationSwitchId,
+                                RepositorySource.Local) &&
+                            string.Equals(
+                                form.ActiveRouteId,
+                                AppRoute.ConfigurationSwitchId,
+                                StringComparison.Ordinal) &&
+                            form.ActiveRouteHostsExpectedV1Page &&
+                            form.NavigationSelectionMatchesCurrentPage &&
+                            form.ConfigurationSwitchPageReadyForProbe &&
+                            form.ConfigurationSwitchPackagesReadOnlyForProbe;
+                        legacyConfigurationRouteStable =
+                            form.PerformV2RouteClickForPreview(
+                                AppRoute.ConfigurationId,
+                                RepositorySource.Local) &&
+                            string.Equals(
+                                form.ActiveRouteId,
+                                AppRoute.ConfigurationId,
+                                StringComparison.Ordinal) &&
+                            form.ActiveRouteHostsExpectedV1Page &&
+                            form.NavigationSelectionMatchesCurrentPage &&
+                            form.WorkbenchConfigurationLeftForProbe;
+
+                        networkCallCount =
+                            form.WorkbenchNetworkCallCountForProbe;
+                        mutationCallCount =
+                            form.WorkbenchMutationCallCountForProbe;
+                        simVersionLockedDuringOperation =
+                            form.ExerciseWorkbenchBusyGateForProbe();
+
+                        form.Size = form.MinimumSize;
+                        Application.DoEvents();
+                        form.PerformLayout();
+                        minimumWindowLayoutStable =
+                            form.WorkbenchConfigurationLeftForProbe &&
+                            form.WorkbenchCatalogRightForProbe &&
+                            Math.Abs(
+                                form.WorkbenchLeftPanePercentForProbe - 44) <= 2;
+                    }
+                    finally
+                    {
+                        form.Hide();
+                    }
+                }
+
+                var oldVersion =
+                    ResourceCatalogItem.FromLocalRepository(
+                        new RepositoryPackageInfo
+                        {
+                            Name = "replace-fixture",
+                            Version = "1.0.0",
+                            Sha256 = new string('D', 64),
+                            IsLoadedByActiveProfile = true,
+                        });
+                var newVersion =
+                    ResourceCatalogItem.FromLocalRepository(
+                        new RepositoryPackageInfo
+                        {
+                            Name = "replace-fixture",
+                            Version = "2.0.0",
+                            Sha256 = new string('E', 64),
+                        });
+                var replaceDecision =
+                    ConfigurationWorkbenchPolicy.EvaluateAdd(
+                        new ConfigurationWorkbenchSnapshot(
+                            new[] { oldVersion, newVersion },
+                            true),
+                        ConfigurationResourceDragToken.FromResource(
+                            newVersion));
+                replaceRequiredCode = replaceDecision.Code;
+                replaceRelatedResourceStable =
+                    replaceDecision.Allowed &&
+                    replaceDecision.RequiresConfirmation &&
+                    string.Equals(
+                        replaceDecision.RelatedResourceId,
+                        oldVersion.ResourceId,
+                        StringComparison.Ordinal);
+
+                var singleSpaceIdentity =
+                    ResourceCatalogItem.FromLocalRepository(
+                        new RepositoryPackageInfo
+                        {
+                            Name = "Fixture Package",
+                            Version = "1.0.0",
+                            Sha256 = new string('A', 64),
+                        });
+                var doubleSpaceIdentity =
+                    ResourceCatalogItem.FromLocalRepository(
+                        new RepositoryPackageInfo
+                        {
+                            Name = "Fixture  Package",
+                            Version = "1.0.0",
+                            Sha256 = new string('B', 64),
+                        });
+                identityWhitespaceDistinct =
+                    !string.Equals(
+                        singleSpaceIdentity.Identifier,
+                        doubleSpaceIdentity.Identifier,
+                        StringComparison.Ordinal) &&
+                    !string.Equals(
+                        singleSpaceIdentity.ResourceId,
+                        doubleSpaceIdentity.ResourceId,
+                        StringComparison.Ordinal);
+
+                var localReady = string.Equals(
+                    localReadyCode,
+                    ConfigurationWorkbenchDecisionCodes.LocalReady,
+                    StringComparison.Ordinal);
+                var onlineOnly = string.Equals(
+                    onlineOnlyCode,
+                    ConfigurationWorkbenchDecisionCodes.OnlineOnly,
+                    StringComparison.Ordinal);
+                var alreadyBound = string.Equals(
+                    alreadyBoundCode,
+                    ConfigurationWorkbenchDecisionCodes.AlreadyBound,
+                    StringComparison.Ordinal);
+                var stale = string.Equals(
+                    staleCode,
+                    ConfigurationWorkbenchDecisionCodes.Stale,
+                    StringComparison.Ordinal);
+                var replaceRequired = string.Equals(
+                    replaceRequiredCode,
+                    ConfigurationWorkbenchDecisionCodes.ReplaceRequired,
+                    StringComparison.Ordinal);
+                var removeConfirmation = string.Equals(
+                    removeConfirmationCode,
+                    ConfigurationWorkbenchDecisionCodes.RemoveConfirmation,
+                    StringComparison.Ordinal);
+                var inactiveProfileDisabled = string.Equals(
+                    inactiveProfileDisabledCode,
+                    ConfigurationWorkbenchDecisionCodes.Disabled,
+                    StringComparison.Ordinal);
+                var contextSwitchStale = string.Equals(
+                    contextSwitchStaleCode,
+                    ConfigurationWorkbenchDecisionCodes.Stale,
+                    StringComparison.Ordinal);
+                var success = configurationLeft &&
+                    catalogRight &&
+                    leftPaneRatioWithinTolerance &&
+                    dropTargetsConfigured &&
+                    previewMode &&
+                    string.Equals(
+                        defaultSource,
+                        "local",
+                        StringComparison.Ordinal) &&
+                    sourceSwitchToOnline &&
+                    sourceReturnsLocal &&
+                    localResourceCount == 3 &&
+                    resourceTokenCreated &&
+                    currentTokenResolves &&
+                    dragTokenMinimal &&
+                    localReady &&
+                    onlineOnly &&
+                    alreadyBound &&
+                    stale &&
+                    replaceRequired &&
+                    replaceRelatedResourceStable &&
+                    removeConfirmation &&
+                    inactiveProfileDisabled &&
+                    contextSwitchStale &&
+                    identityWhitespaceDistinct &&
+                    networkCallCount == 0 &&
+                    mutationCallCount == 0 &&
+                    simVersionLockedDuringOperation &&
+                    minimumWindowLayoutStable &&
+                    legacyRepositoryRouteStable &&
+                    configurationSwitchRouteStable &&
+                    legacyConfigurationRouteStable;
+
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new
+                {
+                    horizontalLayout = configurationLeft && catalogRight,
+                    configurationLeft,
+                    catalogRight,
+                    leftPanePercent,
+                    leftPaneRatioWithinTolerance,
+                    dropTargetsConfigured,
+                    previewMode,
+                    defaultSource,
+                    sourceSwitchToOnline,
+                    sourceReturnsLocal,
+                    localResourceCount,
+                    resourceTokenCreated,
+                    currentTokenResolves,
+                    dragTokenMinimal,
+                    localReadyCode,
+                    onlineOnlyCode,
+                    alreadyBoundCode,
+                    staleCode,
+                    replaceRequiredCode,
+                    replaceRelatedResourceStable,
+                    removeConfirmationCode,
+                    inactiveProfileDisabledCode,
+                    contextSwitchStaleCode,
+                    identityWhitespaceDistinct,
+                    networkCallCount,
+                    mutationCallCount,
+                    simVersionLockedDuringOperation,
+                    minimumWindowLayoutStable,
+                    legacyRepositoryRouteStable,
+                    configurationSwitchRouteStable,
+                    legacyConfigurationRouteStable,
+                    success,
+                }));
+                return success ? 0 : 17;
+            }
+            finally
+            {
+                RestoreWorkbenchEnvironment(previousEnvironment);
+                TryDeleteFixtureDirectory(fixtureRoot);
+            }
+        }
+
+        private static int RunV2ConfigurationSwitchPreviewScreenshot(
+            string screenshotPath)
+        {
+            if (string.IsNullOrWhiteSpace(screenshotPath))
+            {
+                Console.Error.WriteLine(
+                    "--configuration-switch-preview requires " +
+                    "--screenshot <path>.");
+                return 19;
+            }
+
+            var fixtureRoot = Path.Combine(
+                Path.GetTempPath(),
+                "iiqworks-v2-configuration-switch-preview-" +
+                    Guid.NewGuid().ToString("N"));
+            var previousEnvironment = CaptureWorkbenchEnvironment();
+            try
+            {
+                ApplyWorkbenchFixtureEnvironment(fixtureRoot);
+                var service = new ToolboxService(
+                    CreateWorkbenchFixturePaths(fixtureRoot));
+                using (var form = new MainForm(service))
+                {
+                    form.LoadConfigurationSwitchPreview();
+                    CaptureFormOffscreen(
+                        form,
+                        Path.GetFullPath(screenshotPath));
+                    return form.ConfigurationSwitchPageReadyForProbe &&
+                        form.ConfigurationSwitchPackagesReadOnlyForProbe &&
+                        form.ConfigurationSwitchProfileCountForProbe == 3
+                            ? 0
+                            : 19;
+                }
+            }
+            finally
+            {
+                RestoreWorkbenchEnvironment(previousEnvironment);
+                TryDeleteFixtureDirectory(fixtureRoot);
+            }
+        }
+
+        private static int RunV2WorkbenchPreviewScreenshot(
+            string screenshotPath,
+            bool showOnlineSource,
+            bool showInactiveProfile)
+        {
+            if (string.IsNullOrWhiteSpace(screenshotPath))
+            {
+                Console.Error.WriteLine(
+                    "--workbench-preview requires --screenshot <path>.");
+                return 18;
+            }
+
+            var fixtureRoot = Path.Combine(
+                Path.GetTempPath(),
+                "iiqworks-v2-workbench-preview-" +
+                    Guid.NewGuid().ToString("N"));
+            var previousEnvironment = CaptureWorkbenchEnvironment();
+            try
+            {
+                ApplyWorkbenchFixtureEnvironment(fixtureRoot);
+                var service = new ToolboxService(
+                    CreateWorkbenchFixturePaths(fixtureRoot));
+                using (var form = new MainForm(service))
+                {
+                    form.LoadConfigurationWorkbenchPreview();
+                    if (showInactiveProfile)
+                    {
+                        form.SelectWorkbenchProfileForPreview(
+                            "commissioning-cell");
+                    }
+                    if (showOnlineSource)
+                    {
+                        form.SelectWorkbenchSourceForPreview(
+                            ResourceCatalogSource.Online);
+                    }
+                    CaptureFormOffscreen(
+                        form,
+                        Path.GetFullPath(screenshotPath));
+                }
+                return 0;
+            }
+            finally
+            {
+                RestoreWorkbenchEnvironment(previousEnvironment);
+                TryDeleteFixtureDirectory(fixtureRoot);
+            }
+        }
+
+        private static int RunMessageDialogPreviewScreenshot(
+            string screenshotPath)
+        {
+            if (string.IsNullOrWhiteSpace(screenshotPath))
+            {
+                Console.Error.WriteLine(
+                    "--message-dialog-preview requires --screenshot <path>.");
+                return 20;
+            }
+
+            using (var dialog =
+                ToolboxMessageDialog.CreateConfirmationPreview())
+            {
+                CaptureFormOffscreen(
+                    dialog,
+                    Path.GetFullPath(screenshotPath));
+            }
+            return 0;
+        }
+
+        private static ToolboxPaths CreateWorkbenchFixturePaths(
+            string fixtureRoot)
+        {
+            return ToolboxPaths.Create(
+                Path.Combine(fixtureRoot, "user", "iiQWorks.Sim 1.3"),
+                Path.Combine(fixtureRoot, "install", "iiQWorks.Sim 1.3"),
+                Path.Combine(fixtureRoot, "engine.config"),
+                Path.Combine(fixtureRoot, "VcActivatorCmd.exe"),
+                "http://127.0.0.1:1/",
+                Path.Combine(fixtureRoot, "repository"),
+                "1.3");
+        }
+
+        private static Dictionary<string, string>
+            CaptureWorkbenchEnvironment()
+        {
+            var result = new Dictionary<string, string>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var name in WorkbenchEnvironmentNames())
+            {
+                result[name] = Environment.GetEnvironmentVariable(name);
+            }
+            return result;
+        }
+
+        private static void ApplyWorkbenchFixtureEnvironment(
+            string fixtureRoot)
+        {
+            var syntheticInstallRoot = Path.Combine(
+                fixtureRoot,
+                "install",
+                "iiQWorks.Sim 1.3");
+            Directory.CreateDirectory(syntheticInstallRoot);
+            File.WriteAllBytes(
+                Path.Combine(
+                    syntheticInstallRoot,
+                    "UX.Kuka.Sim.ApplicationCore.dll"),
+                new byte[] { 0 });
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_LOCALAPPDATA",
+                Path.Combine(fixtureRoot, "local-app-data"));
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_PROGRAMFILES",
+                Path.Combine(fixtureRoot, "program-files"));
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_COMMONAPPDATA",
+                Path.Combine(fixtureRoot, "common-app-data"));
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_PUBLIC",
+                Path.Combine(fixtureRoot, "public"));
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_COCKPIT_SERVICE",
+                Path.Combine(fixtureRoot, "cockpit-service.exe"));
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_LOG_ROOT",
+                Path.Combine(fixtureRoot, "audit"));
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_SANDBOX_DISCOVER_ALL",
+                "0");
+        }
+
+        private static void RestoreWorkbenchEnvironment(
+            IDictionary<string, string> values)
+        {
+            foreach (var item in values)
+            {
+                Environment.SetEnvironmentVariable(item.Key, item.Value);
+            }
+        }
+
+        private static string[] WorkbenchEnvironmentNames()
+        {
+            return new[]
+            {
+                "IIQWORKS_TOOLBOX_LOCALAPPDATA",
+                "IIQWORKS_TOOLBOX_PROGRAMFILES",
+                "IIQWORKS_TOOLBOX_COMMONAPPDATA",
+                "IIQWORKS_TOOLBOX_PUBLIC",
+                "IIQWORKS_TOOLBOX_COCKPIT_SERVICE",
+                "IIQWORKS_TOOLBOX_LOG_ROOT",
+                "IIQWORKS_TOOLBOX_SANDBOX_DISCOVER_ALL",
+            };
+        }
+
+        private static void TryDeleteFixtureDirectory(string fixtureRoot)
+        {
+            try
+            {
+                if (Directory.Exists(fixtureRoot))
+                {
+                    Directory.Delete(fixtureRoot, true);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static int RunV2ShellProbe()
+        {
+            var expectedRouteIds = new[]
+            {
+                AppRoute.ConfigurationSwitchId,
+                AppRoute.ConfigurationId,
+                AppRoute.RepositoryId,
+                AppRoute.DiagnosticsId,
+                AppRoute.LicensingId,
+                AppRoute.SettingsId,
+            };
+            var routes = AppRoute.All
+                .OrderBy(route => route.Order)
+                .ToArray();
+            var routeIds = routes
+                .Select(route => route.Id)
+                .ToArray();
+            var routesUnique = routeIds.Length == 6 &&
+                routeIds.Distinct(StringComparer.OrdinalIgnoreCase).Count() ==
+                    routeIds.Length;
+            var stableRouteIds = routeIds.SequenceEqual(expectedRouteIds);
+            var routeLookupCaseInsensitive = routes.All(route =>
+                object.ReferenceEquals(
+                    AppRoute.Find(route.Id.ToUpperInvariant()),
+                    route));
+
+            var fixtureRoot = Path.Combine(
+                Path.GetTempPath(),
+                "iiqworks-v2-shell-self-test-" +
+                    Guid.NewGuid().ToString("N"));
+            var paths = ToolboxPaths.Create(
+                Path.Combine(fixtureRoot, "user"),
+                Path.Combine(fixtureRoot, "install"),
+                Path.Combine(fixtureRoot, "engine.config"),
+                Path.Combine(fixtureRoot, "VcActivatorCmd.exe"),
+                "http://127.0.0.1:1/",
+                Path.Combine(fixtureRoot, "repository"),
+                "1.3");
+
+            var profile = new KopProfileInfo
+            {
+                Name = "v2-fixture",
+            };
+            profile.Packages.Add(new OptionPackageInfo
+            {
+                Name = "fixture-package",
+                Version = "1.0.0",
+            });
+            var sourceStatus = new ToolboxStatus
+            {
+                ActiveProfile = profile.Name,
+                VisualComponentsEngineProcessCount = 2,
+                Error = "fixture-error",
+                RepositoryError = "fixture-repository-error",
+            };
+            sourceStatus.Profiles.Add(profile);
+            sourceStatus.RepositoryPackages.Add(new RepositoryPackageInfo
+            {
+                Name = "fixture-repository-package",
+                Version = "2.0.0",
+            });
+            sourceStatus.BlockingProcesses.Add(" fixture-blocker ");
+
+            var snapshot = WorkspaceContext.Create(paths, sourceStatus);
+            sourceStatus.ActiveProfile = "mutated-profile";
+            sourceStatus.VisualComponentsEngineProcessCount = 99;
+            sourceStatus.Error = "mutated-error";
+            sourceStatus.RepositoryError = "mutated-repository-error";
+            sourceStatus.Profiles.Clear();
+            sourceStatus.RepositoryPackages.Clear();
+            sourceStatus.BlockingProcesses.Clear();
+            sourceStatus.BlockingProcesses.Add("mutated-blocker");
+            profile.Packages.Add(new OptionPackageInfo
+            {
+                Name = "mutated-package",
+                Version = "9.9.9",
+            });
+
+            var snapshotStable =
+                string.Equals(
+                    snapshot.ActiveProfile,
+                    "v2-fixture",
+                    StringComparison.Ordinal) &&
+                snapshot.ProfileCount == 1 &&
+                snapshot.ActiveProfileResourceCount == 1 &&
+                snapshot.RepositoryPackageCount == 1 &&
+                snapshot.VisualComponentsEngineProcessCount == 2 &&
+                string.Equals(
+                    snapshot.Error,
+                    "fixture-error",
+                    StringComparison.Ordinal) &&
+                string.Equals(
+                    snapshot.RepositoryError,
+                    "fixture-repository-error",
+                    StringComparison.Ordinal);
+            var blockerCopyStable = snapshot.BlockingProcesses.Count == 1 &&
+                string.Equals(
+                    snapshot.BlockingProcesses[0],
+                    "fixture-blocker",
+                    StringComparison.Ordinal);
+            var blockersReadOnly = false;
+            var blockers = snapshot.BlockingProcesses as IList<string>;
+            if (blockers != null)
+            {
+                try
+                {
+                    blockers.Add("not-allowed");
+                }
+                catch (NotSupportedException)
+                {
+                    blockersReadOnly = true;
+                }
+            }
+
+            var shellConfigured = false;
+            var configurationSwitchStartupPage = false;
+            var onlineClickAccepted = false;
+            var onlinePageHosted = false;
+            var configurationSwitchClickAccepted = false;
+            var configurationSwitchPageHosted = false;
+            var configurationSwitchPackagesReadOnly = false;
+            var configurationSwitchSelectionHandoff = false;
+            var configurationSwitchLegacySelection = string.Empty;
+            var configurationSwitchWorkbenchSelection = string.Empty;
+            var diagnosticsClickAccepted = false;
+            var unknownRouteRejected = false;
+            var navigationSelectionMatches = false;
+            var existingPageHosted = false;
+            var v1StatusPreserved = false;
+            var service = new ToolboxService(paths);
+            var previousLogRoot = Environment.GetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_LOG_ROOT");
+            try
+            {
+                Environment.SetEnvironmentVariable(
+                    "IIQWORKS_TOOLBOX_LOG_ROOT",
+                    Path.Combine(fixtureRoot, "audit"));
+                using (var form = new MainForm(service))
+                {
+                    form.LoadStatusForPreview(false);
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-32000, -32000);
+                    form.ShowInTaskbar = false;
+                    form.Show();
+                    Application.DoEvents();
+                    try
+                    {
+                        shellConfigured = form.V2ShellConfigured;
+                        configurationSwitchStartupPage =
+                            form.ConfigurationSwitchIsStartupPageForProbe;
+                        var routeBeforeUnknownClick = form.ActiveRouteId;
+                        unknownRouteRejected =
+                            !form.PerformV2RouteClickForPreview(
+                                "unknown-route",
+                                RepositorySource.Local) &&
+                            string.Equals(
+                                form.ActiveRouteId,
+                                routeBeforeUnknownClick,
+                                StringComparison.Ordinal);
+                        onlineClickAccepted =
+                            form.PerformV2RouteClickForPreview(
+                                AppRoute.RepositoryId,
+                                RepositorySource.Online) &&
+                            string.Equals(
+                                form.ActiveRouteId,
+                                AppRoute.RepositoryId,
+                                StringComparison.Ordinal) &&
+                            form.NavigationSelectionMatchesCurrentPage;
+                        onlinePageHosted =
+                            form.ActiveRouteHostsExpectedV1Page;
+                        form.LoadConfigurationSwitchPreview();
+                        Application.DoEvents();
+                        configurationSwitchClickAccepted =
+                            form.PerformV2RouteClickForPreview(
+                                AppRoute.ConfigurationId,
+                                RepositorySource.Local) &&
+                            form.PerformV2RouteClickForPreview(
+                                AppRoute.ConfigurationSwitchId,
+                                RepositorySource.Local) &&
+                            string.Equals(
+                                form.ActiveRouteId,
+                                AppRoute.ConfigurationSwitchId,
+                                StringComparison.Ordinal) &&
+                            form.NavigationSelectionMatchesCurrentPage;
+                        configurationSwitchPageHosted =
+                            form.ActiveRouteHostsExpectedV1Page &&
+                            form.ConfigurationSwitchPageReadyForProbe &&
+                            form.ConfigurationSwitchProfileCountForProbe == 3;
+                        configurationSwitchPackagesReadOnly =
+                            form.ConfigurationSwitchPackagesReadOnlyForProbe;
+                        configurationSwitchSelectionHandoff =
+                            form.ExerciseConfigurationSwitchSelectionHandoffForProbe(
+                                "commissioning-cell");
+                        configurationSwitchLegacySelection =
+                            form.LegacySelectedProfileNameForProbe;
+                        configurationSwitchWorkbenchSelection =
+                            form.WorkbenchSelectedProfileNameForProbe;
+                        diagnosticsClickAccepted =
+                            form.PerformV2RouteClickForPreview(
+                                AppRoute.DiagnosticsId,
+                                RepositorySource.Local) &&
+                            string.Equals(
+                                form.ActiveRouteId,
+                                AppRoute.DiagnosticsId,
+                                StringComparison.Ordinal);
+                        navigationSelectionMatches =
+                            form.NavigationSelectionMatchesCurrentPage;
+                        existingPageHosted =
+                            form.ActiveRouteHostsExpectedV1Page;
+                        v1StatusPreserved =
+                            form.WorkspaceContextMatchesV1Status;
+                    }
+                    finally
+                    {
+                        form.Hide();
+                    }
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    "IIQWORKS_TOOLBOX_LOG_ROOT",
+                    previousLogRoot);
+                try
+                {
+                    Directory.Delete(fixtureRoot, true);
+                }
+                catch
+                {
+                }
+            }
+
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new
+            {
+                routeIds,
+                routesUnique,
+                routeLookupCaseInsensitive,
+                shellConfigured,
+                configurationSwitchStartupPage,
+                onlineClickAccepted,
+                onlinePageHosted,
+                configurationSwitchClickAccepted,
+                configurationSwitchPageHosted,
+                configurationSwitchPackagesReadOnly,
+                configurationSwitchSelectionHandoff,
+                configurationSwitchLegacySelection,
+                configurationSwitchWorkbenchSelection,
+                diagnosticsClickAccepted,
+                unknownRouteRejected,
+                navigationSelectionMatches,
+                existingPageHosted,
+                v1StatusPreserved,
+                snapshotStable,
+                blockerCopyStable,
+                blockersReadOnly,
+            }));
+
+            var success = stableRouteIds &&
+                routesUnique &&
+                routeLookupCaseInsensitive &&
+                shellConfigured &&
+                configurationSwitchStartupPage &&
+                onlineClickAccepted &&
+                onlinePageHosted &&
+                configurationSwitchClickAccepted &&
+                configurationSwitchPageHosted &&
+                configurationSwitchPackagesReadOnly &&
+                configurationSwitchSelectionHandoff &&
+                diagnosticsClickAccepted &&
+                unknownRouteRejected &&
+                navigationSelectionMatches &&
+                existingPageHosted &&
+                v1StatusPreserved &&
+                snapshotStable &&
+                blockerCopyStable &&
+                blockersReadOnly;
+            return success ? 0 : 16;
+        }
+
         private static void CaptureFormOffscreen(
             Form form,
             string screenshotPath)
@@ -1478,6 +2801,321 @@ namespace IiqWorksToolbox
                 bitmap.Save(screenshotPath);
             }
             form.Hide();
+        }
+
+        private static int RunKopInstallPlanningSelfTest()
+        {
+            var compatibleDependency = NewPlanningCandidate(
+                "Fixture.Foundation",
+                "1.5.0.0");
+            var tooNewDependency = NewPlanningCandidate(
+                "Fixture.Foundation",
+                "2.1.0.0");
+            var middle = NewPlanningCandidate(
+                "Fixture.Middle",
+                "2.0.0.0",
+                NewPlanningDependency(
+                    "Option",
+                    "Fixture.Foundation",
+                    "[1.0;2.0)"));
+            var root = NewPlanningCandidate(
+                "Fixture.Root",
+                "3.0.0.0",
+                NewPlanningDependency(
+                    "Application",
+                    "IiQWorksSim",
+                    "[1.3;1.4)"),
+                NewPlanningDependency(
+                    "Option",
+                    "Fixture.IgnoredInSim",
+                    "[1.0;2.0)",
+                    true),
+                NewPlanningDependency(
+                    "Option",
+                    "Fixture.Middle",
+                    "[2.0;3.0)"));
+            var repository = new Dictionary<
+                string,
+                IEnumerable<KopInstallCandidate>>(
+                    StringComparer.OrdinalIgnoreCase)
+            {
+                {
+                    "Fixture.Foundation",
+                    new[] { tooNewDependency, compatibleDependency }
+                },
+                { "Fixture.Middle", new[] { middle } },
+                { "Fixture.Root", new[] { root } },
+            };
+            Func<string, IEnumerable<KopInstallCandidate>> provider = name =>
+            {
+                IEnumerable<KopInstallCandidate> candidates;
+                return repository.TryGetValue(name, out candidates)
+                    ? candidates
+                    : new KopInstallCandidate[0];
+            };
+
+            var plan = KopInstallPlanner.Build(
+                root,
+                new OptionPackageInfo[0],
+                provider);
+            var dependencyOrder = plan.Items
+                .Select(item => item.Name + " " + item.Version)
+                .ToArray();
+            var highestCompatibleSelected = dependencyOrder.Length == 3 &&
+                string.Equals(
+                    dependencyOrder[0],
+                    "Fixture.Foundation 1.5.0.0",
+                    StringComparison.Ordinal);
+            var prerequisitesFirst = dependencyOrder.SequenceEqual(new[]
+            {
+                "Fixture.Foundation 1.5.0.0",
+                "Fixture.Middle 2.0.0.0",
+                "Fixture.Root 3.0.0.0",
+            });
+            var applicationDependencyIgnored = !dependencyOrder.Any(item =>
+                item.StartsWith(
+                    "IiQWorksSim ",
+                    StringComparison.OrdinalIgnoreCase));
+            var ignoredSimDependencyExcluded = !dependencyOrder.Any(item =>
+                item.StartsWith(
+                    "Fixture.IgnoredInSim ",
+                    StringComparison.OrdinalIgnoreCase));
+
+            var alreadyInstalledPlan = KopInstallPlanner.Build(
+                root,
+                new[]
+                {
+                    new OptionPackageInfo
+                    {
+                        Name = "Fixture.Foundation",
+                        Version = "1.5.0.0",
+                    },
+                },
+                provider);
+            var installedPrerequisiteSkipped =
+                alreadyInstalledPlan.Success &&
+                alreadyInstalledPlan.Items.Count == 2 &&
+                alreadyInstalledPlan.AlreadySatisfied.Any(item =>
+                    string.Equals(
+                        item.Name,
+                        "Fixture.Foundation",
+                        StringComparison.OrdinalIgnoreCase));
+
+            var conflictPlan = KopInstallPlanner.Build(
+                root,
+                new[]
+                {
+                    new OptionPackageInfo
+                    {
+                        Name = "Fixture.Foundation",
+                        Version = "2.1.0.0",
+                    },
+                },
+                provider);
+            var conflictingInstalledVersionRejected =
+                !conflictPlan.Success &&
+                (conflictPlan.Error ?? string.Empty).Contains(
+                    "不会隐式替换版本");
+
+            var missingPlan = KopInstallPlanner.Build(
+                root,
+                new OptionPackageInfo[0],
+                name => string.Equals(
+                        name,
+                        "Fixture.Middle",
+                        StringComparison.OrdinalIgnoreCase)
+                    ? new[] { middle }
+                    : new KopInstallCandidate[0]);
+            var missingDependencyRejected = !missingPlan.Success &&
+                (missingPlan.Error ?? string.Empty).Contains(
+                    "本地仓库没有满足范围的版本");
+
+            var cycleA = NewPlanningCandidate(
+                "Fixture.CycleA",
+                "1.0.0.0",
+                NewPlanningDependency(
+                    "Option",
+                    "Fixture.CycleB",
+                    "[1.0;2.0)"));
+            var cycleB = NewPlanningCandidate(
+                "Fixture.CycleB",
+                "1.0.0.0",
+                NewPlanningDependency(
+                    "Option",
+                    "Fixture.CycleA",
+                    "[1.0;2.0)"));
+            var cyclePlan = KopInstallPlanner.Build(
+                cycleA,
+                new OptionPackageInfo[0],
+                name => string.Equals(
+                        name,
+                        cycleA.Name,
+                        StringComparison.OrdinalIgnoreCase)
+                    ? new[] { cycleA }
+                    : string.Equals(
+                            name,
+                            cycleB.Name,
+                            StringComparison.OrdinalIgnoreCase)
+                        ? new[] { cycleB }
+                        : new KopInstallCandidate[0]);
+            var cycleRejected = !cyclePlan.Success &&
+                (cyclePlan.Error ?? string.Empty).Contains("依赖循环");
+
+            var success = plan.Success &&
+                highestCompatibleSelected &&
+                prerequisitesFirst &&
+                applicationDependencyIgnored &&
+                ignoredSimDependencyExcluded &&
+                installedPrerequisiteSkipped &&
+                conflictingInstalledVersionRejected &&
+                missingDependencyRejected &&
+                cycleRejected;
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new
+            {
+                plan.Success,
+                dependencyOrder,
+                highestCompatibleSelected,
+                prerequisitesFirst,
+                applicationDependencyIgnored,
+                ignoredSimDependencyExcluded,
+                installedPrerequisiteSkipped,
+                conflictingInstalledVersionRejected,
+                missingDependencyRejected,
+                cycleRejected,
+                realNetworkCallCount = 0,
+                realMutationCallCount = 0,
+                success,
+            }));
+            return success ? 0 : 25;
+        }
+
+        private static int RunKopInstallProgressSelfTest()
+        {
+            var updates = new List<PackageInstallProgress>();
+            var reporter = new PackageInstallProgressReporter(
+                new InlineProgress<PackageInstallProgress>(updates.Add));
+            reporter.Report(
+                PackageInstallProgressStage.ResolvingDependencies,
+                5,
+                false,
+                "resolve");
+            reporter.Report(
+                PackageInstallProgressStage.StartingCockpitService,
+                20,
+                true,
+                "service");
+            reporter.Report(
+                PackageInstallProgressStage.InstallingPackages,
+                35,
+                true,
+                "install",
+                0,
+                3);
+            reporter.Report(
+                PackageInstallProgressStage.VerifyingProfile,
+                82,
+                false,
+                "verify",
+                2,
+                3);
+            reporter.Report(
+                PackageInstallProgressStage.Completed,
+                100,
+                false,
+                "complete",
+                3,
+                3);
+
+            var monotonic = updates
+                .Select(item => item.Percent)
+                .Zip(
+                    updates.Select(item => item.Percent).Skip(1),
+                    (left, right) => right >= left)
+                .All(value => value);
+            var installStageIndeterminate = updates.Any(item =>
+                item.Stage == PackageInstallProgressStage.InstallingPackages &&
+                item.IsIndeterminate &&
+                item.TotalItems == 3);
+            var verificationDeterminate = updates.Any(item =>
+                item.Stage == PackageInstallProgressStage.VerifyingProfile &&
+                !item.IsIndeterminate &&
+                item.CompletedItems == 2);
+            var completedAt100 = updates.Last().Stage ==
+                    PackageInstallProgressStage.Completed &&
+                updates.Last().Percent == 100 &&
+                !updates.Last().IsIndeterminate;
+            var success = updates.Count == 5 &&
+                monotonic &&
+                installStageIndeterminate &&
+                verificationDeterminate &&
+                completedAt100;
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new
+            {
+                updateCount = updates.Count,
+                percents = updates.Select(item => item.Percent).ToArray(),
+                monotonic,
+                installStageIndeterminate,
+                verificationDeterminate,
+                completedAt100,
+                realNetworkCallCount = 0,
+                realMutationCallCount = 0,
+                success,
+            }));
+            return success ? 0 : 26;
+        }
+
+        private static KopInstallCandidate NewPlanningCandidate(
+            string name,
+            string version,
+            params KopDependencyVersionInfo[] dependencies)
+        {
+            var manifest = new KopPackageManifest
+            {
+                Name = name,
+                DisplayName = name,
+                Version = version,
+                FilePath = Path.Combine(
+                    Path.GetTempPath(),
+                    name + "-" + version + ".kop"),
+            };
+            manifest.Dependencies.AddRange(dependencies ??
+                new KopDependencyVersionInfo[0]);
+            return new KopInstallCandidate
+            {
+                Manifest = manifest,
+                Sha256 = new string('A', 64),
+            };
+        }
+
+        private static KopDependencyVersionInfo NewPlanningDependency(
+            string dependencyType,
+            string identifier,
+            string versionRange,
+            bool ignoreInSim = false)
+        {
+            return new KopDependencyVersionInfo
+            {
+                DependencyType = dependencyType,
+                Identifier = identifier,
+                VersionRange = versionRange,
+                IsSupported = true,
+                IgnoreDependencyInSimOptionManagement = ignoreInSim,
+            };
+        }
+
+        private sealed class InlineProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> report;
+
+            internal InlineProgress(Action<T> report)
+            {
+                this.report = report;
+            }
+
+            public void Report(T value)
+            {
+                report(value);
+            }
         }
 
         private static Dictionary<string, string> ParseArguments(string[] args)

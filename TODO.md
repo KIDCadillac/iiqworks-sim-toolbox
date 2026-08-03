@@ -1,28 +1,61 @@
 # TODO
 
-Last updated: 2026-08-02
+Last updated: 2026-08-03
 
 Only unfinished work is listed here.
 
-## P0 - V2 First Slice
+## P0 - KDM Local Credential Gate
 
-- [ ] Create a V2 application shell with left navigation and semantic routes.
-- [ ] Introduce an immutable read-only `WorkspaceContext`.
-- [ ] Host the existing V1 pages without changing their business logic.
-- [ ] Add deterministic shell/navigation rendering checks and stop.
+- [ ] Open the installed desktop V2, choose a Controller Manager host, read
+      instances and explicitly select one instance.
+- [ ] For the current group-user setup, select `administrator` for the
+      displayed `管理员` role, enter the real group password locally and click
+      `验证登录`. Do not use `Administrator`, a localized role label or a
+      Cockpit online account. Do not send, log or store the password.
+- [ ] Confirm either authenticated success or record only the sanitized
+      failure category. Lack of user-list permission must not be treated as
+      failed login. Do not capture raw KDM output, addresses, instance
+      identifiers or usernames.
+- [ ] If exact credentials still fail, stop repeated attempts and check for a
+      throttled/locked login before using Controller Manager's Identity Manager
+      recovery flow as a separate user-authorized task.
+- [ ] After successful validation, run one realtime read for the same bound
+      instance. Keep report creation/download as a separate bounded task.
 
-## P1 - V1 Live and Publication Gates
+## P0 - Sim Startup User Gate
 
-- [ ] Perform one user-confirmed real VC Engine stop after the project is saved.
-- [ ] Log in to Cockpit and run one small live batch download.
-- [ ] Push the freeze branch and complete review/CI without directly changing
-      public `main`.
-- [ ] Publish the exact tagged GitHub asset and verify its downloaded hash/size.
-- [ ] Only then update stable `update/latest.json` to `1.12.1.0`.
+- [ ] Launch iiQWorks.Sim once with the restored normal profile.
+- [ ] If it does not reach the main window, record only the exact visible
+      stage/message and stop; do not mutate another profile first.
+- [ ] After Sim starts, save and close it normally before any further V2 write.
 
-## P2 - Deferred Diagnostics
+## P0 - VC Hotfix User Gate
 
-- [ ] Resolve the official KDM authentication bootstrap.
-- [ ] Implement authenticated realtime reads for the selected bound target.
-- [ ] Implement report creation, listing and download with sanitized fixtures.
-- [ ] Keep credentials memory-only and keep raw vendor output out of logs/UI.
+- [ ] Confirm the different-session zero-window VC process object is not
+      offered as an actionable blocker.
+- [ ] When a genuinely active Engine remains after the project is saved and
+      closed, perform one explicit user-confirmed stop from the toolbox.
+
+## P1 - V2 Desktop Acceptance
+
+- [ ] Confirm V2 opens directly on `配置切换` and the horizontal configuration
+      workbench keeps visible selection/current markers after refresh.
+- [ ] Visually confirm one dependency-bearing install shows the prerequisite
+      order, an active indeterminate Cockpit stage and `100%` only after
+      profile read-back. The service-level install/remove loop already passed;
+      do not repeat it unless the visible UI is under test.
+- [ ] Cancel one styled add/remove confirmation and verify zero changes.
+- [ ] While Cockpit is logged in, optionally verify one small package through
+      download -> explicit local import -> refresh -> drag into configuration.
+
+## P1 - Diagnostics Reports
+
+- [ ] After the KDM credential gate passes, validate the report-list command
+      with sanitized output.
+- [ ] Implement and test report creation/download as one separate reversible
+      slice; keep credentials memory-only and raw vendor output out of logs/UI.
+
+## P2 - Deferred Hardening
+
+- [ ] Bind VC UAC authorization and target ownership to the requesting user's
+      SID so alternate-credential elevation fails with an explicit category.

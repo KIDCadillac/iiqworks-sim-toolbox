@@ -116,6 +116,58 @@ class _CockpitRepositoryHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
+        if parsed.path == "/api/SoftwareRepoItem/InstallIntoSoftwareRepo":
+            self.server.repository_import_requests.append(body)
+            if self.server.repository_root is None or not isinstance(body, list):
+                self._send_json(False, status=400)
+                return
+            for item in body:
+                source = Path(item["targetFilePath"])
+                target = (
+                    self.server.repository_root
+                    / item["name"]
+                    / item["version"]
+                    / f"{item['name']}.kop"
+                )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            self._send_json(True)
+            return
+        if parsed.path == "/api/SoftwareRepoItem/InstallIntoSim":
+            self.server.profile_bind_requests.append(body)
+            if self.server.profiles_root is None or not isinstance(body, dict):
+                self._send_json(False, status=400)
+                return
+            profile_path = (
+                self.server.profiles_root / f"{body['simProfile']}.profile"
+            )
+            root = ET.parse(profile_path).getroot()
+            option_packages = root.find("./OptionPackages")
+            if option_packages is None:
+                option_packages = ET.SubElement(root, "OptionPackages")
+            for item in body.get("items", []):
+                package = ET.SubElement(
+                    option_packages,
+                    "OptionPackageConfiguration",
+                )
+                ET.SubElement(package, "Name").text = item["name"]
+                version_node = ET.SubElement(package, "Version")
+                components = [
+                    int(value) for value in item["version"].split(".")
+                ]
+                components.extend([0] * (4 - len(components)))
+                for label, value in zip(
+                    ("Major", "Minor", "Build", "Revision"),
+                    components,
+                ):
+                    ET.SubElement(version_node, label).text = str(value)
+            ET.ElementTree(root).write(
+                profile_path,
+                encoding="utf-8",
+                xml_declaration=True,
+            )
+            self._send_json(True)
+            return
         if parsed.path == "/api/SoftwareRepoItem/DownloadPackage":
             items = (
                 body.get("itemsToDownload", [])
@@ -194,6 +246,8 @@ class _CockpitRepositoryServer:
         defer_downloads: bool = False,
         download_delay_seconds: float = 0.0,
         complete_progress: bool = True,
+        repository_root: Path | None = None,
+        profiles_root: Path | None = None,
     ) -> None:
         self.httpd = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -211,6 +265,8 @@ class _CockpitRepositoryServer:
         self.httpd.defer_downloads = defer_downloads
         self.httpd.download_delay_seconds = download_delay_seconds
         self.httpd.complete_progress = complete_progress
+        self.httpd.repository_root = repository_root
+        self.httpd.profiles_root = profiles_root
         self.httpd.downloaded_items = []
         self.httpd.index_requests = 0
         self.httpd.detail_requests = []
@@ -221,6 +277,8 @@ class _CockpitRepositoryServer:
         self.httpd.target_existed_at_response = []
         self.httpd.cancel_requests = []
         self.httpd.cancelled_ids = set()
+        self.httpd.repository_import_requests = []
+        self.httpd.profile_bind_requests = []
         self.httpd.progress_lock = threading.Lock()
         self.httpd.progress_connected = {}
         self.httpd.progress_completed = {}
@@ -331,8 +389,19 @@ class _UpdateServer:
         self.thread.join(timeout=5)
 
 
-def _profile_xml(packages: list[tuple[str, tuple[int, int, int, int]]]) -> str:
-    root = ET.Element("OptionProfileConfiguration")
+def _profile_xml(
+    profile_name: str,
+    packages: list[tuple[str, tuple[int, int, int, int]]],
+    *,
+    root_name: str | None = None,
+    embedded_name: str | None = None,
+    include_name: bool = True,
+) -> str:
+    root = ET.Element(root_name or "OptionProfileConfiguration")
+    if include_name:
+        ET.SubElement(root, "Name").text = (
+            profile_name if embedded_name is None else embedded_name
+        )
     option_packages = ET.SubElement(root, "OptionPackages")
     for name, version in packages:
         package = ET.SubElement(
@@ -354,6 +423,7 @@ def _write_kop(
     display_name: str | None = None,
     supported_krc_version: str | None = None,
     dependencies: list[tuple[str, str, str, bool]] | None = None,
+    ignore_dependency_in_sim: bool = False,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     major, minor, build, revision = version
@@ -371,7 +441,7 @@ def _write_kop(
     <Dependency>
       <DependencyType>{dependency_type}</DependencyType>
       <Identifier>{identifier}</Identifier>
-      <IgnoreDependencyInSimOptionManagement>false</IgnoreDependencyInSimOptionManagement>
+      <IgnoreDependencyInSimOptionManagement>{str(ignore_dependency_in_sim).lower()}</IgnoreDependencyInSimOptionManagement>
       <Versions>
         <DependencyVersion>
           <IsSupported>{str(supported).lower()}</IsSupported>
@@ -431,11 +501,17 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
         (profiles_dir / "Alpha.profile").write_text(
-            _profile_xml([("RAP.TeachTabProbe", (1, 0, 0, 54))]),
+            _profile_xml(
+                "Alpha",
+                [("RAP.TeachTabProbe", (1, 0, 0, 54))],
+            ),
             encoding="utf-8",
         )
         (profiles_dir / "Beta.profile").write_text(
-            _profile_xml([("PipelineSimulator", (0, 5, 1, 0))]),
+            _profile_xml(
+                "Beta",
+                [("PipelineSimulator", (0, 5, 1, 0))],
+            ),
             encoding="utf-8",
         )
         self.sample_kop = self.temp_dir / "Sample.Package.kop"
@@ -513,6 +589,50 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             os.path.normcase(os.path.realpath(expected_path)),
         )
 
+    def _assert_profile_schema(
+        self,
+        profile_path: Path,
+        expected_name: str,
+    ) -> ET.Element:
+        root = ET.parse(profile_path).getroot()
+        self.assertEqual(root.tag, "OptionProfileConfiguration")
+        self.assertEqual(root.findtext("./Name"), expected_name)
+        self.assertIsNotNone(root.find("./OptionPackages"))
+        return root
+
+    def _assert_profile_packages_unchanged(
+        self,
+        actual_root: ET.Element,
+        source_bytes: bytes,
+    ) -> None:
+        source_root = ET.fromstring(source_bytes)
+        self.assertEqual(
+            ET.tostring(actual_root.find("./OptionPackages")),
+            ET.tostring(source_root.find("./OptionPackages")),
+        )
+
+    @staticmethod
+    def _snapshot_files(root: Path) -> dict[str, bytes]:
+        return {
+            str(item.relative_to(root)): item.read_bytes()
+            for item in root.rglob("*")
+            if item.is_file()
+        }
+
+    def _set_active_profile(self, profile_name: str) -> None:
+        app_config = self.sim_root / "AppConfig/1.3.0/app.config"
+        document = ET.parse(app_config)
+        option_profile = document.find(
+            "./OptionPackageHandlingConfigurationSection/OptionProfile"
+        )
+        self.assertIsNotNone(option_profile)
+        option_profile.attrib["ProfileName"] = profile_name
+        document.write(
+            app_config,
+            encoding="utf-8",
+            xml_declaration=True,
+        )
+
     def _run(
         self,
         *arguments: str,
@@ -536,6 +656,157 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             check=False,
             env=isolated_environment,
             timeout=timeout,
+        )
+
+    def _run_package_service_method(
+        self,
+        operation: str,
+        *,
+        cockpit_base: str,
+        dry_run: bool,
+        kop_path: Path | None = None,
+        package_name: str = "",
+        package_version: str = "",
+        profile_name: str = "",
+        expected_name: str = "",
+        expected_version: str = "",
+        expected_sha256: str = "",
+    ) -> subprocess.CompletedProcess[str]:
+        script = self.temp_dir / "invoke-package-service.ps1"
+        script.write_text(
+            r'''param(
+    [Parameter(Mandatory=$true)][string] $AssemblyPath,
+    [Parameter(Mandatory=$true)][string] $SimRoot,
+    [Parameter(Mandatory=$true)][string] $RepositoryRoot,
+    [Parameter(Mandatory=$true)][string] $CockpitBase,
+    [Parameter(Mandatory=$true)][string] $Operation,
+    [Parameter(Mandatory=$true)][string] $DryRun,
+    [string] $KopPath = '',
+    [string] $PackageName = '',
+    [string] $PackageVersion = '',
+    [string] $ProfileName = '',
+    [string] $ExpectedName = '',
+    [string] $ExpectedVersion = '',
+    [string] $ExpectedSha256 = ''
+)
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+$assembly = [Reflection.Assembly]::LoadFrom(
+    [IO.Path]::GetFullPath($AssemblyPath))
+$staticFlags = [Reflection.BindingFlags]'Static,Public,NonPublic'
+$instanceFlags = [Reflection.BindingFlags]'Instance,Public,NonPublic'
+$pathsType = $assembly.GetType('IiqWorksToolbox.ToolboxPaths', $true)
+$create = @($pathsType.GetMethods($staticFlags) | Where-Object {
+    $_.Name -eq 'Create' -and $_.GetParameters().Count -eq 7
+})[0]
+$paths = $create.Invoke($null, [object[]]@(
+    $SimRoot,
+    $null,
+    $null,
+    $null,
+    $CockpitBase,
+    $RepositoryRoot,
+    $null))
+$serviceType = $assembly.GetType('IiqWorksToolbox.ToolboxService', $true)
+$constructor = @($serviceType.GetConstructors($instanceFlags) | Where-Object {
+    $_.GetParameters().Count -eq 1
+})[0]
+$service = $constructor.Invoke([object[]]@($paths))
+$isDryRun = [bool]::Parse($DryRun)
+if ($Operation -eq 'ImportKopToRepository') {
+    $arguments = [object[]]@(
+        $KopPath,
+        $ExpectedName,
+        $ExpectedVersion,
+        $ExpectedSha256,
+        $isDryRun)
+}
+elseif ($Operation -eq 'BindRepositoryPackageToProfile') {
+    $arguments = [object[]]@(
+        $PackageName,
+        $PackageVersion,
+        $ProfileName,
+        $ExpectedSha256,
+        $isDryRun)
+}
+else {
+    throw "Unsupported fixture operation: $Operation"
+}
+$method = @($serviceType.GetMethods($instanceFlags) | Where-Object {
+    $_.Name -eq $Operation -and
+    $_.GetParameters().Count -eq $arguments.Count
+})[0]
+if ($null -eq $method) {
+    throw "Service overload not found: $Operation/$($arguments.Count)"
+}
+$result = $method.Invoke($service, $arguments)
+$resultType = $result.GetType()
+$success = $resultType.GetProperty(
+    'Success', $instanceFlags).GetValue($result, $null)
+$message = $resultType.GetProperty(
+    'Message', $instanceFlags).GetValue($result, $null)
+[pscustomobject]@{
+    success = [bool]$success
+    message = [string]$message
+} | ConvertTo-Json -Compress
+''',
+            encoding="ascii",
+        )
+        environment = os.environ.copy()
+        for variable, folder in (
+            ("IIQWORKS_TOOLBOX_LOCALAPPDATA", "LocalAppData"),
+            ("IIQWORKS_TOOLBOX_PROGRAMFILES", "ProgramFiles"),
+            ("IIQWORKS_TOOLBOX_COMMONAPPDATA", "ProgramData"),
+            ("IIQWORKS_TOOLBOX_PUBLIC", "Public"),
+        ):
+            root = self.temp_dir / folder
+            root.mkdir(exist_ok=True)
+            environment[variable] = str(root)
+        environment["IIQWORKS_TOOLBOX_LOG_ROOT"] = str(
+            self.temp_dir / "audit-logs"
+        )
+        command = [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script),
+            "-AssemblyPath",
+            str(self.exe),
+            "-SimRoot",
+            str(self.sim_root),
+            "-RepositoryRoot",
+            str(self.sim_root / ".software-repository"),
+            "-CockpitBase",
+            cockpit_base,
+            "-Operation",
+            operation,
+            "-DryRun",
+            str(dry_run).lower(),
+        ]
+        if kop_path is not None:
+            command.extend(("-KopPath", str(kop_path)))
+        if package_name:
+            command.extend(("-PackageName", package_name))
+        if package_version:
+            command.extend(("-PackageVersion", package_version))
+        if profile_name:
+            command.extend(("-ProfileName", profile_name))
+        if expected_name:
+            command.extend(("-ExpectedName", expected_name))
+        if expected_version:
+            command.extend(("-ExpectedVersion", expected_version))
+        if expected_sha256:
+            command.extend(("-ExpectedSha256", expected_sha256))
+        return subprocess.run(
+            command,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            env=environment,
+            timeout=30,
         )
 
     def _run_license_automation(
@@ -1121,6 +1392,796 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertTrue(payload["downloadButtonEnabled"])
         self.assertIsNone(payload["errorType"])
 
+    def test_v2_shell_probe_keeps_routes_context_and_v1_host_stable(
+        self,
+    ) -> None:
+        result = self._run(
+            "--self-test-v2-shell",
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            payload["routeIds"],
+            [
+                "configuration-switch",
+                "configuration",
+                "repository",
+                "diagnostics",
+                "licensing",
+                "settings",
+            ],
+        )
+        expected_true_fields = {
+            "routesUnique",
+            "routeLookupCaseInsensitive",
+            "shellConfigured",
+            "configurationSwitchStartupPage",
+            "onlineClickAccepted",
+            "onlinePageHosted",
+            "configurationSwitchClickAccepted",
+            "configurationSwitchPageHosted",
+            "configurationSwitchPackagesReadOnly",
+            "configurationSwitchSelectionHandoff",
+            "diagnosticsClickAccepted",
+            "unknownRouteRejected",
+            "navigationSelectionMatches",
+            "existingPageHosted",
+            "v1StatusPreserved",
+            "snapshotStable",
+            "blockerCopyStable",
+            "blockersReadOnly",
+        }
+        self.assertTrue(
+            expected_true_fields.issubset(payload),
+            sorted(set(expected_true_fields) - set(payload)),
+        )
+        self.assertTrue(
+            all(payload[field] is True for field in expected_true_fields),
+            payload,
+        )
+
+    def test_v2_workbench_probe_rejects_context_stale_tokens_and_keeps_identities_distinct(
+        self,
+    ) -> None:
+        result = self._run(
+            "--self-test-v2-workbench",
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        expected_true_fields = {
+            "horizontalLayout",
+            "configurationLeft",
+            "catalogRight",
+            "leftPaneRatioWithinTolerance",
+            "dropTargetsConfigured",
+            "previewMode",
+            "sourceSwitchToOnline",
+            "sourceReturnsLocal",
+            "resourceTokenCreated",
+            "currentTokenResolves",
+            "dragTokenMinimal",
+            "replaceRelatedResourceStable",
+            "identityWhitespaceDistinct",
+            "simVersionLockedDuringOperation",
+            "minimumWindowLayoutStable",
+            "legacyRepositoryRouteStable",
+            "configurationSwitchRouteStable",
+            "legacyConfigurationRouteStable",
+            "success",
+        }
+        self.assertTrue(
+            expected_true_fields.issubset(payload),
+            sorted(set(expected_true_fields) - set(payload)),
+        )
+        self.assertTrue(
+            all(payload[field] is True for field in expected_true_fields),
+            payload,
+        )
+        self.assertEqual(payload["defaultSource"], "local")
+        self.assertEqual(payload["localResourceCount"], 3)
+        self.assertEqual(payload["localReadyCode"], "local-ready")
+        self.assertEqual(payload["onlineOnlyCode"], "online-only")
+        self.assertEqual(payload["alreadyBoundCode"], "already-bound")
+        self.assertEqual(payload["staleCode"], "stale")
+        self.assertEqual(payload["replaceRequiredCode"], "replace-required")
+        self.assertEqual(
+            payload["removeConfirmationCode"],
+            "remove-confirmation",
+        )
+        self.assertEqual(payload["inactiveProfileDisabledCode"], "disabled")
+        self.assertEqual(payload["contextSwitchStaleCode"], "stale")
+        self.assertEqual(payload["networkCallCount"], 0)
+        self.assertEqual(payload["mutationCallCount"], 0)
+
+    def test_kop_install_planner_is_deterministic_and_fail_safe(self) -> None:
+        result = self._run(
+            "--self-test-kop-install-planning",
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            payload["dependencyOrder"],
+            [
+                "Fixture.Foundation 1.5.0.0",
+                "Fixture.Middle 2.0.0.0",
+                "Fixture.Root 3.0.0.0",
+            ],
+        )
+        for field in (
+            "Success",
+            "highestCompatibleSelected",
+            "prerequisitesFirst",
+            "applicationDependencyIgnored",
+            "ignoredSimDependencyExcluded",
+            "installedPrerequisiteSkipped",
+            "conflictingInstalledVersionRejected",
+            "missingDependencyRejected",
+            "cycleRejected",
+            "success",
+        ):
+            self.assertTrue(payload[field], payload)
+        self.assertEqual(payload["realNetworkCallCount"], 0)
+        self.assertEqual(payload["realMutationCallCount"], 0)
+
+    def test_kop_install_progress_is_monotonic_and_honest(self) -> None:
+        result = self._run(
+            "--self-test-kop-install-progress",
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["percents"], [5, 20, 35, 82, 100])
+        for field in (
+            "monotonic",
+            "installStageIndeterminate",
+            "verificationDeterminate",
+            "completedAt100",
+            "success",
+        ):
+            self.assertTrue(payload[field], payload)
+        self.assertEqual(payload["realNetworkCallCount"], 0)
+        self.assertEqual(payload["realMutationCallCount"], 0)
+
+    def test_v2_workbench_preflights_dependencies_and_shows_custom_progress(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        panel = (source_root / "ConfigurationWorkbenchPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        service = (source_root / "ToolboxServices.cs").read_text(
+            encoding="utf-8"
+        )
+        planning = (source_root / "KopInstallPlanning.cs").read_text(
+            encoding="utf-8"
+        )
+
+        bind_body = panel.split(
+            "private async Task BindByTokenAsync(",
+            1,
+        )[1].split(
+            "private async Task RemoveSelectedPackageAsync()",
+            1,
+        )[0]
+        self.assertIn("PlanRepositoryPackageInstall(", bind_body)
+        self.assertIn("BuildInstallConfirmation(", bind_body)
+        self.assertIn(
+            "new Progress<PackageInstallProgress>(ShowInstallProgress)",
+            bind_body,
+        )
+        self.assertIn("installProgressTimer", panel)
+        self.assertIn("AnimateInstallProgress()", panel)
+        self.assertIn("installProgressTrack", panel)
+        self.assertNotIn("new ProgressBar", panel)
+        self.assertIn("ReadRepositoryInstallCandidates", service)
+        self.assertIn("KopInstallPlanner.Build", service)
+        self.assertIn("InstallingPackages", planning)
+        self.assertIn("IsIndeterminate", planning)
+
+    def test_v2_workbench_repository_error_keeps_last_known_good_snapshot(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "ConfigurationWorkbenchPanel.cs"
+        ).read_text(encoding="utf-8")
+        refresh_body = source.split(
+            "internal void RefreshData(",
+            1,
+        )[1].split(
+            "internal void PrepareForVersionSwitch()",
+            1,
+        )[0]
+        self.assertIn(
+            "var repositoryRefreshSucceeded = repositoryRefreshed &&",
+            refresh_body,
+        )
+        self.assertIn(
+            "string.IsNullOrWhiteSpace(status.RepositoryError)",
+            refresh_body,
+        )
+        successful_refresh_block = refresh_body.split(
+            "if (repositoryRefreshSucceeded)",
+            1,
+        )[1].split(
+            "refreshRevision++",
+            1,
+        )[0]
+        self.assertIn(
+            "localRepositoryRecords =",
+            successful_refresh_block,
+        )
+        self.assertIn(
+            "repositoryRefreshed &&\n                !repositoryRefreshSucceeded",
+            refresh_body,
+        )
+        self.assertIn("localRepositoryRecords.Count", refresh_body)
+
+    def test_v2_workbench_import_uses_embedded_kop_identity(self) -> None:
+        workflow = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "CockpitDownloadWorkflow.cs"
+        ).read_text(encoding="utf-8")
+        panel = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "ConfigurationWorkbenchPanel.cs"
+        ).read_text(encoding="utf-8")
+        import_body = panel.split(
+            "private async Task ImportLastDownloadAsync()",
+            1,
+        )[1].split(
+            "private void SwitchSelectedProfile()",
+            1,
+        )[0]
+
+        self.assertIn("result.EmbeddedName = manifest.Name;", workflow)
+        self.assertIn(
+            "var expectedName = lastDownloadedItem.EmbeddedName;",
+            import_body,
+        )
+        self.assertNotIn(
+            "var expectedName = lastDownloadedItem.Identifier;",
+            import_body,
+        )
+        self.assertIn("expectedSha256", import_body)
+
+    def test_v2_workbench_uses_themed_fail_safe_message_dialogs(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        panel = (source_root / "ConfigurationWorkbenchPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        profile_dialog = (source_root / "ProfileManagementDialog.cs").read_text(
+            encoding="utf-8"
+        )
+        dialog = (source_root / "ToolboxMessageDialog.cs").read_text(
+            encoding="utf-8"
+        )
+        project = (source_root / "IiqWorksToolbox.csproj").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('Compile Include="ToolboxMessageDialog.cs"', project)
+        self.assertNotIn("MessageBox.Show(", panel)
+        self.assertNotIn("MessageBox.Show(", profile_dialog)
+        self.assertIn("ToolboxMessageDialog.ShowInformation(", panel)
+        self.assertIn("ToolboxMessageDialog.Confirm(", panel)
+        self.assertIn("FormBorderStyle = FormBorderStyle.None", dialog)
+        self.assertIn("BackColor = ToolboxTheme.Window", dialog)
+        self.assertIn("dialog.ShowDialog(owner)", dialog)
+        self.assertIn("TextRenderer.MeasureText(", dialog)
+        self.assertIn("MaximumDialogHeight", dialog)
+        self.assertIn("dialogHeight - 56", dialog)
+
+        confirmation_block = dialog.split(
+            "if (confirmation)",
+            1,
+        )[1].split(
+            "else\n            {",
+            1,
+        )[0]
+        self.assertIn("DialogResult = DialogResult.Yes", confirmation_block)
+        self.assertIn("AcceptButton = cancelButton", confirmation_block)
+        self.assertIn("CancelButton = cancelButton", confirmation_block)
+        self.assertIn(
+            "? DialogResult.No\n                : DialogResult.OK",
+            dialog,
+        )
+        self.assertIn("cancelButton.Focus()", dialog)
+
+    def test_v2_profile_crud_preserves_explicit_targets_and_selects_results(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        panel = (source_root / "ConfigurationWorkbenchPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        main_form = (source_root / "MainForm.cs").read_text(
+            encoding="utf-8"
+        )
+
+        for callback_name in (
+            "cloneProfile",
+            "renameProfile",
+            "deleteProfile",
+        ):
+            self.assertRegex(
+                panel,
+                rf"Action<string>\s+{callback_name}",
+            )
+        profile_action = panel.split(
+            "private void InvokeProfileAction(Action<string> action)",
+            1,
+        )[1].split(
+            "private void DeleteSelectedProfile()",
+            1,
+        )[0]
+        self.assertIn("var targetProfile = SelectedProfile();", profile_action)
+        self.assertIn("action(targetProfile.Name);", profile_action)
+
+        create_body = main_form.split(
+            "private void CreateProfile(",
+            1,
+        )[1].split(
+            "private void CloneSelectedProfile()",
+            1,
+        )[0]
+        clone_body = main_form.split(
+            "private void CloneProfileFromWorkbench(",
+            1,
+        )[1].split(
+            "private void RenameSelectedProfile()",
+            1,
+        )[0]
+        rename_body = main_form.split(
+            "private void RenameProfileFromWorkbench(",
+            1,
+        )[1].split(
+            "private void DeleteSelectedProfile()",
+            1,
+        )[0]
+        self.assertRegex(
+            create_body,
+            r"CompleteProfileMutation\(\s*"
+            r"service\.CreateProfile\(profileName, null, false\),\s*"
+            r"profileName\);",
+        )
+        self.assertRegex(
+            clone_body,
+            r"CompleteProfileMutation\(\s*"
+            r"service\.CreateProfile\(profileName, profile\.Name, false\),\s*"
+            r"profileName\);",
+        )
+        self.assertRegex(
+            rename_body,
+            r"CompleteProfileMutation\(\s*"
+            r"service\.RenameProfile\(profile\.Name, profileName, false\),\s*"
+            r"profileName\);",
+        )
+
+    def test_profile_mutation_refresh_sequencing_is_deterministic(self) -> None:
+        program = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "Program.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'options.ContainsKey("self-test-profile-refresh-sequencing")',
+            program,
+        )
+
+        result = self._run(
+            "--self-test-profile-refresh-sequencing",
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        expected_true = {
+            "createSelectedAfterRefresh",
+            "cloneSelectedAfterRefresh",
+            "renameSelectedAfterRefresh",
+            "switchResultReadAfterRefresh",
+            "staleStateNeverReportedAsSwitchFailure",
+            "success",
+        }
+        self.assertTrue(expected_true.issubset(payload), payload)
+        self.assertTrue(
+            all(payload[field] is True for field in expected_true),
+            payload,
+        )
+        self.assertEqual(payload["realMutationCallCount"], 0)
+
+    def test_v2_inactive_profile_actions_guide_switch_and_labels_accept_drop(
+        self,
+    ) -> None:
+        panel = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "ConfigurationWorkbenchPanel.cs"
+        ).read_text(encoding="utf-8")
+
+        controls = panel.split(
+            "private void UpdateControlState()",
+            1,
+        )[1].split(
+            "private void UpdateDropLabels()",
+            1,
+        )[0]
+        add_enabled = controls.split(
+            "addLocalButton.Enabled =",
+            1,
+        )[1].split(";", 1)[0]
+        remove_enabled = controls.split(
+            "removePackageButton.Enabled =",
+            1,
+        )[1].split(";", 1)[0]
+        self.assertIn("environmentMutable", add_enabled)
+        self.assertIn("profileValid", add_enabled)
+        self.assertNotIn("isActive", add_enabled)
+        self.assertIn("environmentMutable", remove_enabled)
+        self.assertIn("profileValid", remove_enabled)
+        self.assertNotIn("isActive", remove_enabled)
+        self.assertIn("AddButtonText(", controls)
+        self.assertIn("RemoveButtonText(", controls)
+
+        bind = panel.split(
+            "private async Task BindByTokenAsync(",
+            1,
+        )[1].split(
+            "private async Task RemoveSelectedPackageAsync()",
+            1,
+        )[0]
+        remove = panel.split(
+            "private async Task RemoveByTokenAsync(",
+            1,
+        )[1].split(
+            "private async Task DownloadSelectedOnlineAsync()",
+            1,
+        )[0]
+        for method_body in (bind, remove):
+            inactive_guard = method_body.index("if (!SelectedProfileIsActive())")
+            activation_prompt = method_body.index(
+                "PromptActivateSelectedProfile(",
+                inactive_guard,
+            )
+            policy_evaluation = method_body.index(
+                "ConfigurationWorkbenchPolicy.Evaluate",
+                activation_prompt,
+            )
+            self.assertLess(inactive_guard, activation_prompt)
+            self.assertLess(activation_prompt, policy_evaluation)
+
+        wire_events = panel.split(
+            "private void WireEvents()",
+            1,
+        )[1].split(
+            "private void WireAddDropTarget(",
+            1,
+        )[0]
+        self.assertIn("WireAddDropTarget(addDropLabel);", wire_events)
+        self.assertIn("WireRemoveDropTarget(removeDropLabel);", wire_events)
+        add_wire = panel.split(
+            "private void WireAddDropTarget(Control target)",
+            1,
+        )[1].split(
+            "private void WireRemoveDropTarget(Control target)",
+            1,
+        )[0]
+        remove_wire = panel.split(
+            "private void WireRemoveDropTarget(Control target)",
+            1,
+        )[1].split(
+            "private void AddDropTargetDragEnter(",
+            1,
+        )[0]
+        self.assertIn("target.AllowDrop = true;", add_wire)
+        self.assertIn("target.AllowDrop = true;", remove_wire)
+
+    def test_remove_package_rechecks_active_profile_before_first_write(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "ToolboxServices.cs"
+        ).read_text(encoding="utf-8")
+        remove_body = source.split(
+            "internal OperationResult RemovePackageFromActiveProfile(",
+            1,
+        )[1].split(
+            "private OperationResult ValidatePackageMutation(",
+            1,
+        )[0]
+
+        active_reads = [
+            match.start()
+            for match in re.finditer(r"ReadActiveProfile\(\)", remove_body)
+        ]
+        self.assertGreaterEqual(len(active_reads), 2)
+        dry_run_guard = remove_body.index("if (dryRun)")
+        first_write = min(
+            remove_body.index("File.Copy("),
+            remove_body.index("target.ParentNode.RemoveChild("),
+            remove_body.index("AtomicSave("),
+        )
+        self.assertLess(active_reads[0], dry_run_guard)
+        self.assertGreater(active_reads[1], dry_run_guard)
+        self.assertLess(active_reads[1], first_write)
+        second_gate = remove_body[active_reads[1] : first_write]
+        self.assertIn("StringComparison.OrdinalIgnoreCase", second_gate)
+        self.assertIn("profileName", second_gate)
+
+        post_write = remove_body.split(
+            "AtomicSave(document, profilePath);",
+            1,
+        )[1]
+        verification_failure = post_write.split(
+            "if (verified == null ||",
+            1,
+        )[1].split(
+            "return OperationResult.Ok(",
+            1,
+        )[0]
+        self.assertIn(
+            "!string.IsNullOrWhiteSpace(verified.Error)",
+            verification_failure,
+        )
+        self.assertIn(
+            "File.Copy(backupPath, profilePath, true);",
+            verification_failure,
+        )
+
+    def test_v2_route_catalog_is_stable_unique_and_read_only(self) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "AppRoute.cs"
+        ).read_text(encoding="utf-8")
+        route_ids = re.findall(
+            r'internal const string \w+Id = "([^"]+)";',
+            source,
+        )
+        self.assertEqual(
+            route_ids,
+            [
+                "configuration-switch",
+                "configuration",
+                "repository",
+                "diagnostics",
+                "licensing",
+                "settings",
+            ],
+        )
+        self.assertEqual(len(route_ids), len(set(route_ids)))
+        self.assertIn("Array.AsReadOnly", source)
+        self.assertIn("StringComparison.OrdinalIgnoreCase", source)
+        for route_name in (
+            "Configuration",
+            "ConfigurationSwitch",
+            "Repository",
+            "Diagnostics",
+            "Licensing",
+            "Settings",
+        ):
+            self.assertIn(
+                f"internal static readonly AppRoute {route_name}",
+                source,
+            )
+
+    def test_v2_workspace_context_is_a_detached_read_only_snapshot(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "WorkspaceContext.cs"
+        ).read_text(encoding="utf-8")
+        declaration = source.split(
+            "internal static WorkspaceContext Create",
+            1,
+        )[0]
+        self.assertNotIn("ToolboxService", source)
+        self.assertNotIn("ToolboxPaths", declaration)
+        self.assertNotIn("ToolboxStatus", declaration)
+        self.assertNotRegex(
+            source,
+            r"internal\s+(?:ToolboxPaths|ToolboxStatus|ToolboxService)\s+",
+        )
+        self.assertNotRegex(
+            source,
+            r"private\s+(?:readonly\s+)?(?:ToolboxPaths|ToolboxStatus|ToolboxService)\s+",
+        )
+        self.assertIn(".ToArray();", source)
+        self.assertIn("Array.AsReadOnly(blockers)", source)
+        self.assertIn(
+            "internal IReadOnlyList<string> BlockingProcesses "
+            "{ get; private set; }",
+            source,
+        )
+        self.assertNotRegex(source, r"\{\s*get;\s*set;\s*\}")
+
+    def test_v2_shell_hosts_v1_pages_through_semantic_page_mapping(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        source = (
+            source_root
+            / "MainForm.cs"
+        ).read_text(encoding="utf-8")
+        program = (source_root / "Program.cs").read_text(encoding="utf-8")
+        expected_pages = (
+            "profileTab",
+            "profileSwitchTab",
+            "repositoryTab",
+            "onlineRepositoryTab",
+            "licenseTab",
+            "deviceManagerTab",
+            "pathTab",
+        )
+        for page in expected_pages:
+            self.assertIn(f"private readonly TabPage {page};", source)
+            self.assertIn(f"rightTabs.TabPages.Add({page});", source)
+
+        expected_hosts = {
+            "profileTab": "configurationWorkbenchPanel",
+            "profileSwitchTab": "profileSwitchCard",
+            "repositoryTab": "repositoryPanel",
+            "onlineRepositoryTab": "onlineRepositoryPanel",
+            "licenseTab": "licensePanel",
+            "deviceManagerTab": "deviceManagerPanel",
+            "pathTab": "pathSettingsPanel",
+        }
+        for page, control in expected_hosts.items():
+            self.assertIn(f"{page}.Controls.Add({control});", source)
+
+        navigate = source.split(
+            "private void NavigateToRoute(",
+            1,
+        )[1].split(
+            "private void SynchronizeNavigationRoute()",
+            1,
+        )[0]
+        synchronize = source.split(
+            "private void SynchronizeNavigationRoute()",
+            1,
+        )[1].split(
+            "internal string ActiveRouteId",
+            1,
+        )[0]
+        self.assertNotIn("SelectedIndex", navigate)
+        self.assertNotIn("SelectedIndex", synchronize)
+        for route_name in (
+            "Configuration",
+            "ConfigurationSwitch",
+            "Repository",
+            "Diagnostics",
+            "Licensing",
+            "Settings",
+        ):
+            self.assertIn(f"AppRoute.{route_name}", synchronize)
+        self.assertIn("rightTabs.SelectedTab = profileTab", navigate)
+        for page in expected_pages[1:]:
+            self.assertIn(page, synchronize)
+
+        for legacy_entry in (
+            "ShowConfigurationSwitchPage()",
+            "ShowRepositoryPage()",
+            "ShowOnlineRepositoryPage(bool preview)",
+            "ShowLicensePage(int section)",
+            "ShowPathSettingsPage()",
+            "ShowDeviceManagerPage(int section)",
+        ):
+            self.assertIn(legacy_entry, source)
+        for preview_option, preview_call in (
+            (
+                'ContainsKey("configuration-switch-preview")',
+                "form.LoadConfigurationSwitchPreview();",
+            ),
+            ('ContainsKey("repository-page")', "form.ShowRepositoryPage();"),
+            (
+                'ContainsKey("online-page")',
+                "form.ShowOnlineRepositoryPage(",
+            ),
+            ('ContainsKey("license-page")', "form.ShowLicensePage(0);"),
+            (
+                'ContainsKey("paths-page")',
+                "form.ShowPathSettingsPage();",
+            ),
+            (
+                'ContainsKey("device-manager-page")',
+                "form.ShowDeviceManagerPage(0);",
+            ),
+        ):
+            self.assertIn(preview_option, program)
+            self.assertIn(preview_call, program)
+        self.assertIn("rightTabs.Selecting += RightTabsSelecting", source)
+        self.assertIn(
+            "object.ReferenceEquals(e.TabPage, licenseTab)",
+            source,
+        )
+        self.assertIn("e.Cancel = true", source)
+
+    def test_v2_configuration_switch_keeps_legacy_fast_switch_as_a_separate_read_only_package_view(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "MainForm.cs"
+        ).read_text(encoding="utf-8")
+        navigation = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "ToolboxNavigationRail.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'profileSwitchTab = new TabPage("配置切换")',
+            source,
+        )
+        self.assertIn(
+            '"配置快速切换"',
+            source,
+        )
+        self.assertIn(
+            "profileSwitchTab.Controls.Add(profileSwitchCard);",
+            source,
+        )
+        self.assertLess(
+            source.index("rightTabs.TabPages.Add(profileSwitchTab);"),
+            source.index("rightTabs.TabPages.Add(profileTab);"),
+        )
+        self.assertIn(
+            "AddRouteButton(layout, AppRoute.ConfigurationSwitch, 2);",
+            navigation,
+        )
+        self.assertIn(
+            "AddRouteButton(layout, AppRoute.Configuration, 3);",
+            navigation,
+        )
+        self.assertIn("installPackageButton.Visible = false;", source)
+        self.assertIn("removePackageButton.Visible = false;", source)
+        self.assertIn('CreateButton("编辑配置内容", true)', source)
+        self.assertIn(
+            "configurationWorkbenchPanel.SelectProfile(",
+            source,
+        )
+        action_body = source.split(
+            "private void ProfileGridCellContentClick(",
+            1,
+        )[1].split(
+            "private void OpenProfileLocation(",
+            1,
+        )[0]
+        self.assertIn("service.SwitchProfile(profile.Name, false)", action_body)
+
+        screenshot = self.temp_dir / "configuration-switch-preview.png"
+        result = self._run(
+            "--configuration-switch-preview",
+            "--screenshot",
+            str(screenshot),
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(screenshot.is_file())
+        self.assertGreater(screenshot.stat().st_size, 1000)
+
     def test_cockpit_catalog_uses_official_index_cache_when_live_api_fails(
         self,
     ) -> None:
@@ -1384,15 +2445,91 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         expected_fields = {
+            "activeSnapshotAccepted",
             "exactAccepted",
+            "nestedEngineRejected",
+            "officialIiqWorksAccepted",
+            "officialKukaSimAccepted",
+            "officialVisualComponentsAccepted",
             "similarNameRejected",
             "wrongSessionRejected",
             "startTimeMismatchRejected",
             "outsideInstallRejected",
             "prefixTrapRejected",
+            "terminatedSnapshotRejected",
+            "unrelatedProductRejected",
+            "zeroThreadSnapshotRejected",
         }
         self.assertEqual(set(payload), expected_fields)
         self.assertTrue(all(payload[field] for field in expected_fields))
+
+    def test_vc_engine_policy_probe_uses_non_recursive_official_roots(
+        self,
+    ) -> None:
+        program = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "Program.cs"
+        ).read_text(encoding="utf-8")
+        control = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "VisualComponentsProcessControl.cs"
+        ).read_text(encoding="utf-8")
+
+        policy_marker = (
+            'if (options.ContainsKey("self-test-vc-engine-policy"))'
+        )
+        policy_start = program.find(policy_marker)
+        self.assertGreaterEqual(policy_start, 0)
+        policy_end = program.find(
+            "\n            if (",
+            policy_start + len(policy_marker),
+        )
+        self.assertGreater(policy_end, policy_start)
+        policy_block = program[policy_start:policy_end]
+
+        self.assertIn(
+            "FindOfficialVisualComponentsInstallRoots",
+            policy_block,
+        )
+        self.assertIn("ShouldOfferProcessForTermination", policy_block)
+        self.assertNotIn(".Kill(", policy_block)
+        self.assertNotIn("ForceStop", policy_block)
+
+        resolver_marker = "FindOfficialVisualComponentsInstallRoots"
+        resolver_signature = re.search(
+            r"\b(?:internal|private)[^{;]{0,180}\b"
+            + resolver_marker
+            + r"\s*\(",
+            control,
+        )
+        self.assertIsNotNone(resolver_signature)
+        resolver_start = resolver_signature.start()
+        body_start = control.find("{", resolver_signature.end())
+        self.assertGreater(body_start, resolver_start)
+        depth = 0
+        body_end = -1
+        for index in range(body_start, len(control)):
+            if control[index] == "{":
+                depth += 1
+            elif control[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    body_end = index + 1
+                    break
+        self.assertGreater(body_end, body_start)
+        resolver = control[resolver_start:body_end]
+
+        self.assertRegex(
+            resolver,
+            r'EngineExecutableName|"VisualComponents\.Engine\.exe"',
+        )
+        self.assertNotIn("SearchOption.AllDirectories", resolver)
+        self.assertNotIn(".Kill(", resolver)
+        self.assertNotIn("ForceStop", resolver)
 
     def test_vc_engine_process_control_has_fail_closed_kill_boundary(
         self,
@@ -2306,6 +3443,231 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             env=environment,
         )
 
+    def _compile_device_auth_transport_fixtures(
+        self,
+    ) -> tuple[Path, Path]:
+        compiler_candidates = [
+            Path(os.environ.get("WINDIR", r"C:\Windows"))
+            / "Microsoft.NET"
+            / "Framework64"
+            / "v4.0.30319"
+            / "csc.exe",
+            Path(
+                r"C:\Program Files\Microsoft Visual Studio\2022"
+                r"\Community\MSBuild\Current\Bin\Roslyn\csc.exe"
+            ),
+        ]
+        compiler = next(
+            (candidate for candidate in compiler_candidates if candidate.is_file()),
+            None,
+        )
+        if compiler is None:
+            self.skipTest("C# compiler is unavailable for process transport test")
+
+        fixture_root = self.temp_dir / "device-auth-transport"
+        fixture_root.mkdir(parents=True)
+        fake_source = fixture_root / "FakeKdmc.cs"
+        fake_exe = fixture_root / "kdmc.exe"
+        fake_source.write_text(
+            r'''
+using System;
+using System.IO;
+
+internal static class FakeKdmc
+{
+    private static bool Has(string[] args, string expected)
+    {
+        foreach (var value in args)
+        {
+            if (string.Equals(value, expected, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int Main(string[] args)
+    {
+        var isAuthentication = Has(args, "-getrealtimeinstance");
+        var isUsers = Has(args, "-users") && Has(args, "-show");
+        var capture = Environment.GetEnvironmentVariable(
+            "FAKE_KDMC_CAPTURE");
+        File.AppendAllText(
+            capture,
+            isAuthentication ? "authentication\n" :
+                isUsers ? "users\n" : "unknown\n");
+
+        var secret = Environment.GetEnvironmentVariable(
+            "FAKE_KDMC_SECRET") ?? string.Empty;
+        var validTransport = args.Length == 6 &&
+            Has(args, "-address=*") &&
+            Has(args, "-username=fixture-user") &&
+            Has(args, "-password=" + secret) &&
+            Has(args, "-timeout=20");
+        if (!validTransport)
+        {
+            Console.Error.WriteLine("argument transport mismatch");
+            return 7;
+        }
+
+        var mode = Environment.GetEnvironmentVariable(
+            "FAKE_KDMC_MODE") ?? string.Empty;
+        if (isAuthentication)
+        {
+            if (mode == "invalid")
+            {
+                Console.Error.WriteLine(
+                    "Message: No valid authentication credentials provided");
+                return 1;
+            }
+            if (mode == "throttled")
+            {
+                Console.Error.WriteLine(
+                    "Too many failed login attempts. Login access will resume in 30 seconds.");
+                return 1;
+            }
+            if (mode == "unreachable")
+            {
+                Console.Error.WriteLine("Connection refused");
+                return 1;
+            }
+            Console.WriteLine("AUTHENTICATION OK");
+            return 0;
+        }
+        if (isUsers)
+        {
+            if (mode == "user-denied")
+            {
+                Console.Error.WriteLine("Permission denied");
+                return 1;
+            }
+            Console.WriteLine("USER: SYNTHETIC_ALPHA");
+            Console.WriteLine("USER: synthetic_beta");
+            return 0;
+        }
+        return 8;
+    }
+}
+'''.strip(),
+            encoding="utf-8",
+        )
+
+        harness_source = fixture_root / "DeviceAuthHarness.cs"
+        harness_exe = fixture_root / "DeviceAuthHarness.exe"
+        harness_source.write_text(
+            r'''
+using System;
+using System.Collections;
+using System.Reflection;
+using System.Threading.Tasks;
+
+internal static class DeviceAuthHarness
+{
+    private const BindingFlags InstanceFlags =
+        BindingFlags.Instance | BindingFlags.NonPublic;
+
+    private static void Set(object target, string name, object value)
+    {
+        target.GetType().GetProperty(name, InstanceFlags)
+            .SetValue(target, value, null);
+    }
+
+    private static object Get(object target, string name)
+    {
+        return target.GetType().GetProperty(name, InstanceFlags)
+            .GetValue(target, null);
+    }
+
+    private static int Main(string[] args)
+    {
+        Environment.SetEnvironmentVariable(
+            "IIQWORKS_TOOLBOX_KDMC_PATH", args[1]);
+        var assembly = Assembly.LoadFrom(args[0]);
+        var serviceType = assembly.GetType(
+            "IiqWorksToolbox.DeviceManagerService", true);
+        var hostType = assembly.GetType(
+            "IiqWorksToolbox.DeviceManagerHost", true);
+        var instanceType = assembly.GetType(
+            "IiqWorksToolbox.DeviceManagerControllerInstance", true);
+        var connectionType = assembly.GetType(
+            "IiqWorksToolbox.DeviceManagerConnection", true);
+
+        var service = Activator.CreateInstance(serviceType, true);
+        var host = Activator.CreateInstance(hostType, true);
+        Set(host, "DisplayAddress", "localhost:5018");
+        Set(host, "CliAddress", "*");
+        Set(host, "IsLocal", true);
+        var instance = Activator.CreateInstance(instanceType, true);
+        Set(instance, "Host", host);
+        Set(instance, "DisplayName", "Synthetic Instance");
+        Set(instance, "Identifier", "SYNTHETIC-INSTANCE");
+        Set(instance, "State", "Running");
+        var connection = Activator.CreateInstance(connectionType, true);
+        Set(connection, "Address", "*");
+        Set(connection, "Username", "fixture-user");
+        Set(
+            connection,
+            "Password",
+            Environment.GetEnvironmentVariable("FAKE_KDMC_SECRET"));
+
+        var method = serviceType.GetMethod(
+            "QueryInstanceUsersAsync",
+            InstanceFlags,
+            null,
+            new Type[] { instanceType, connectionType },
+            null);
+        var task = (Task)method.Invoke(
+            service,
+            new object[] { instance, connection });
+        task.GetAwaiter().GetResult();
+        var result = task.GetType().GetProperty("Result")
+            .GetValue(task, null);
+        var users = (ICollection)Get(result, "Users");
+
+        Console.WriteLine("Success=" + Get(result, "Success"));
+        Console.WriteLine(
+            "AuthenticationSucceeded=" +
+            Get(result, "AuthenticationSucceeded"));
+        Console.WriteLine(
+            "UserListSucceeded=" + Get(result, "UserListSucceeded"));
+        Console.WriteLine("Failure=" + Get(result, "Failure"));
+        Console.WriteLine("UserCount=" + users.Count);
+        Console.WriteLine(
+            "SecretCleared=" + (Get(connection, "Password") == null));
+        return 0;
+    }
+}
+'''.strip(),
+            encoding="utf-8",
+        )
+
+        for source, output in (
+            (fake_source, fake_exe),
+            (harness_source, harness_exe),
+        ):
+            compiled = subprocess.run(
+                [
+                    str(compiler),
+                    "/nologo",
+                    "/target:exe",
+                    f"/out:{output}",
+                    str(source),
+                ],
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(
+                compiled.returncode,
+                0,
+                compiled.stdout + compiled.stderr,
+            )
+            self.assertTrue(output.is_file())
+        return fake_exe, harness_exe
+
     def _assert_local_device_host_fallback(
         self,
         result: subprocess.CompletedProcess[str],
@@ -2499,7 +3861,123 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             "192.0.2.30",
         ):
             self.assertNotIn(forbidden, arguments)
+        self.assertEqual(payload["authenticatedQueryArgumentCount"], 6)
+        self.assertEqual(payload["authenticationProbeArgumentCount"], 6)
+        self.assertTrue(payload["authenticationProbeCredentialsCombined"])
+        self.assertTrue(payload["authenticationProbeUsesRealtime"])
+        self.assertTrue(
+            payload["authenticationProbeSelectedHostEnforced"]
+        )
+        self.assertTrue(payload["credentialOptionsCombined"])
+        self.assertTrue(payload["selectedHostEnforced"])
+        self.assertTrue(payload["secretClearedAfterProbe"])
         self.assertFalse((self.temp_dir / "must-not-log").exists())
+
+    def test_device_authentication_process_transport_and_failure_split(
+        self,
+    ) -> None:
+        fake_kdmc, harness = self._compile_device_auth_transport_fixtures()
+        synthetic_secret = ' leading "密码 空格" and slash\\ '
+        cases = [
+            (
+                "success",
+                True,
+                True,
+                "None",
+                2,
+                ["authentication", "users"],
+            ),
+            (
+                "user-denied",
+                True,
+                False,
+                "PermissionDenied",
+                0,
+                ["authentication", "users"],
+            ),
+            (
+                "invalid",
+                False,
+                False,
+                "InvalidCredentials",
+                0,
+                ["authentication"],
+            ),
+            (
+                "throttled",
+                False,
+                False,
+                "Throttled",
+                0,
+                ["authentication"],
+            ),
+            (
+                "unreachable",
+                False,
+                False,
+                "Unreachable",
+                0,
+                ["authentication"],
+            ),
+        ]
+        for (
+            mode,
+            authentication_succeeded,
+            user_list_succeeded,
+            failure,
+            user_count,
+            expected_invocations,
+        ) in cases:
+            with self.subTest(mode=mode):
+                capture = self.temp_dir / f"kdmc-{mode}.calls"
+                audit_root = self.temp_dir / f"audit-{mode}"
+                environment = os.environ.copy()
+                environment["FAKE_KDMC_MODE"] = mode
+                environment["FAKE_KDMC_SECRET"] = synthetic_secret
+                environment["FAKE_KDMC_CAPTURE"] = str(capture)
+                environment["IIQWORKS_TOOLBOX_LOG_ROOT"] = str(audit_root)
+                result = subprocess.run(
+                    [str(harness), str(self.exe), str(fake_kdmc)],
+                    text=True,
+                    encoding="utf-8",
+                    capture_output=True,
+                    check=False,
+                    timeout=15,
+                    env=environment,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                values = dict(
+                    line.split("=", 1)
+                    for line in result.stdout.splitlines()
+                    if "=" in line
+                )
+                self.assertEqual(
+                    values["AuthenticationSucceeded"].lower(),
+                    str(authentication_succeeded).lower(),
+                )
+                self.assertEqual(
+                    values["Success"].lower(),
+                    str(authentication_succeeded).lower(),
+                )
+                self.assertEqual(
+                    values["UserListSucceeded"].lower(),
+                    str(user_list_succeeded).lower(),
+                )
+                self.assertEqual(values["Failure"], failure)
+                self.assertEqual(int(values["UserCount"]), user_count)
+                self.assertEqual(values["SecretCleared"].lower(), "true")
+                self.assertEqual(
+                    capture.read_text(encoding="utf-8").splitlines(),
+                    expected_invocations,
+                )
+                combined_output = result.stdout + result.stderr
+                self.assertNotIn(synthetic_secret, combined_output)
+                audit_text = "\n".join(
+                    path.read_text(encoding="utf-8")
+                    for path in audit_root.rglob("*")
+                    if path.is_file()
+                )
+                self.assertNotIn(synthetic_secret, audit_text)
 
     def test_device_user_fixture_parses_and_binds_sanitized_users(
         self,
@@ -2562,7 +4040,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             },
         )
 
-    def test_device_ui_requires_explicit_instance_and_user_selection(
+    def test_device_ui_accepts_known_username_before_authenticated_query(
         self,
     ) -> None:
         panel = (
@@ -2581,15 +4059,47 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertIn("ControllerInstanceChoice", panel)
         self.assertIn("BuildControllerChoiceLabel", panel)
         self.assertIn("NewSelectionCombo()", panel)
+        self.assertIn("NewUsernameCombo()", panel)
         self.assertIn("ComboBoxStyle.DropDownList", panel)
+        self.assertIn("ComboBoxStyle.DropDown", panel)
         self.assertIn("ClearInstancesAndDownstream", panel)
         self.assertIn("ClearUsersAndSecret", panel)
-        self.assertIn("QueryInstanceUsersAsync", panel)
+        self.assertIn(
+            "QueryInstanceUsersAsync(\n                    requestedInstance,\n"
+            "                    connection)",
+            panel,
+        )
         self.assertIn("selectionState.IsCurrentHost", panel)
         self.assertIn("selectionState.IsCurrentInstance", panel)
         self.assertIn("controllerInstanceBox.SelectedIndex = -1", panel)
         self.assertIn("usernameBox.SelectedIndex = -1", panel)
-        self.assertIn("passwordBox.Enabled = interactive && hasUser", panel)
+        self.assertIn(
+            "passwordBox.Enabled = interactive && hasUsername",
+            panel,
+        )
+        self.assertIn("loadUsersButton.Enabled = interactive && hasPassword", panel)
+        for group_username in (
+            "operator",
+            "user",
+            "expert",
+            "safety-maintenance-technician",
+            "administrator",
+            "it-configurator",
+            "identity-manager",
+        ):
+            self.assertIn(f'"{group_username}"', panel)
+        self.assertNotIn('usernameBox.Items.Add("Administrator")', panel)
+        self.assertNotIn('usernameBox.Items.Add("Operator")', panel)
+        self.assertIn("组账号使用精确小写名", panel)
+        self.assertIn("不要填写中文角色名或 Cockpit 在线账号", panel)
+        self.assertIn('NewButton("验证登录", false)', panel)
+        self.assertIn("result.AuthenticationSucceeded", panel)
+        self.assertIn("result.UserListSucceeded", panel)
+        self.assertIn("DeviceManagerAuthenticationFailure.Throttled", panel)
+        self.assertIn("不能据此断定密码错误", panel)
+        self.assertNotIn("用户名或密码未通过验证", panel)
+        self.assertIn("selectionState.SelectUser(authenticatedUser)", panel)
+        self.assertIn("connection.ClearSecret();", panel)
         self.assertIn("reportInstanceBox.ReadOnly = true", panel)
         self.assertIn("overviewOutput.Text", panel.split(
             "private void ClearInstancesAndDownstream()",
@@ -2600,6 +4110,14 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertNotIn("NewEditableCombo(", panel)
         self.assertIn("DeviceManagerInstanceUser", service)
         self.assertIn("DeviceManagerUserQueryResult", service)
+        self.assertIn("DeviceManagerAuthenticationFailure", service)
+        self.assertIn("BuildAuthenticationProbeArguments", service)
+        self.assertIn("ClassifyAuthenticationFailure", service)
+        self.assertIn('"-getrealtimeinstance"', service)
+        self.assertIn('"authenticate-instance"', service)
+        self.assertIn('"read-authenticated-instance-users"', service)
+        self.assertIn("AuthenticationSucceeded = true", service)
+        self.assertIn("UserListSucceeded = userCommand.Success", service)
         self.assertNotIn("internal string Output", service.split(
             "internal sealed class DeviceManagerUserQueryResult",
             1,
@@ -2607,8 +4125,16 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         clear_users = panel.split(
             "private void ClearUsersAndSecret()",
             1,
-        )[1].split("private void UpdateReportInstanceSummary()", 1)[0]
+        )[1].split("private void PopulateUsernameCandidates(", 1)[0]
         self.assertIn("passwordBox.Clear();", clear_users)
+
+        authenticated_builder = service.split(
+            "BuildAuthenticatedUserQueryArguments(",
+            1,
+        )[1].split("ParseControllerInstances", 1)[0]
+        self.assertIn('"-username=" + connection.Username.Trim()', authenticated_builder)
+        self.assertIn('"-password=" + connection.Password', authenticated_builder)
+        self.assertIn('"-address=" + NormalizeControllerCliAddress(instance.Host)', authenticated_builder)
 
     def test_device_selection_ui_renders_offscreen(self) -> None:
         screenshot = self.temp_dir / "device-selection.png"
@@ -2949,6 +4475,93 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertIn('NewButton("启动并登录"', panel)
         self.assertIn("await Task.Run(() =>", panel)
 
+    def test_local_kop_writes_require_hidden_cockpit_service_readiness(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        services = (source_root / "ToolboxServices.cs").read_text(
+            encoding="utf-8"
+        )
+        cockpit = (source_root / "CockpitRepository.cs").read_text(
+            encoding="utf-8"
+        )
+        bind_body = services.split(
+            "internal OperationResult BindRepositoryPackageToProfile(",
+            2,
+        )[2].split(
+            "internal OperationResult InstallKop(",
+            1,
+        )[0]
+        install_body = services.split(
+            "internal OperationResult InstallKop(",
+            1,
+        )[1].split(
+            "internal OperationResult RemovePackageFromActiveProfile(",
+            1,
+        )[0]
+        for operation_body in (bind_body, install_body):
+            self.assertIn(
+                "EnsureCockpitBackgroundService(",
+                operation_body,
+            )
+            readiness = operation_body.index(
+                "EnsureCockpitBackgroundService("
+            )
+            post = operation_body.index("PostCockpit(")
+            self.assertLess(readiness, post)
+
+        ensure_body = cockpit.split(
+            "private bool EnsureCockpitBackgroundService(",
+            1,
+        )[1].split(
+            "private bool TryReadCockpitLoginState(",
+            1,
+        )[0]
+        self.assertIn("UseShellExecute = false", ensure_body)
+        self.assertIn("CreateNoWindow = true", ensure_body)
+        self.assertIn(
+            "WindowStyle = ProcessWindowStyle.Hidden",
+            ensure_body,
+        )
+        self.assertNotIn("Kuka.Cockpit.exe", ensure_body)
+
+    def test_cockpit_service_readiness_probe_covers_all_outcomes_offline(
+        self,
+    ) -> None:
+        program = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "Program.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'options.ContainsKey("self-test-cockpit-service-readiness")',
+            program,
+        )
+
+        result = self._run(
+            "--self-test-cockpit-service-readiness",
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        expected_true = {
+            "alreadyReadySucceeded",
+            "timeoutRejected",
+            "startFailureRejected",
+            "hiddenServiceStart",
+            "noCockpitUiStarted",
+            "noPostBeforeReady",
+            "success",
+        }
+        self.assertTrue(expected_true.issubset(payload), payload)
+        self.assertTrue(
+            all(payload[field] is True for field in expected_true),
+            payload,
+        )
+        self.assertEqual(payload["realProcessStartCount"], 0)
+        self.assertEqual(payload["realNetworkCallCount"], 0)
+
     def test_license_mode_cli_rejects_missing_one_time_authorization(
         self,
     ) -> None:
@@ -3234,6 +4847,117 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertFalse(payload["success"])
         self.assertEqual(config.read_bytes(), before)
 
+    def test_read_profiles_rejects_invalid_profile_identity_shapes(self) -> None:
+        profiles_root = self.sim_root / "OptionProfiles"
+        invalid_profiles = {
+            "MissingName": _profile_xml(
+                "MissingName",
+                [("Should.Not.Load", (9, 9, 9, 9))],
+                include_name=False,
+            ),
+            "RootMismatch": _profile_xml(
+                "RootMismatch",
+                [("Should.Not.Load", (9, 9, 9, 9))],
+                root_name="UnexpectedRoot",
+            ),
+            "NameMismatch": _profile_xml(
+                "NameMismatch",
+                [("Should.Not.Load", (9, 9, 9, 9))],
+                embedded_name="UnexpectedName",
+            ),
+        }
+        for profile_name, profile_xml in invalid_profiles.items():
+            (profiles_root / f"{profile_name}.profile").write_text(
+                profile_xml,
+                encoding="utf-8",
+            )
+
+        app_config = self.sim_root / "AppConfig/1.3.0/app.config"
+        before = app_config.read_bytes()
+        result = self._run("--smoke")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        profiles = {item["name"]: item for item in payload["profiles"]}
+        for profile_name in invalid_profiles:
+            with self.subTest(profile_name=profile_name):
+                self.assertTrue(profiles[profile_name]["error"])
+                self.assertEqual(profiles[profile_name]["packages"], [])
+        self.assertEqual(app_config.read_bytes(), before)
+
+    def test_switch_rejects_invalid_profile_identity_without_change(self) -> None:
+        profile_name = "BrokenTarget"
+        profile_path = self.sim_root / "OptionProfiles/BrokenTarget.profile"
+        invalid_profiles = {
+            "missing-name": _profile_xml(
+                profile_name,
+                [],
+                include_name=False,
+            ),
+            "root-mismatch": _profile_xml(
+                profile_name,
+                [],
+                root_name="UnexpectedRoot",
+            ),
+            "name-mismatch": _profile_xml(
+                profile_name,
+                [],
+                embedded_name="UnexpectedName",
+            ),
+        }
+        app_config = self.sim_root / "AppConfig/1.3.0/app.config"
+        before = app_config.read_bytes()
+
+        for case_name, profile_xml in invalid_profiles.items():
+            with self.subTest(case_name=case_name):
+                app_config.write_bytes(before)
+                profile_path.write_text(profile_xml, encoding="utf-8")
+                result = self._run("--switch-profile", profile_name)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(json.loads(result.stdout)["success"])
+                self.assertEqual(app_config.read_bytes(), before)
+
+    def test_clone_rejects_invalid_source_identity_without_change(self) -> None:
+        source_name = "BrokenSource"
+        source_path = self.sim_root / "OptionProfiles/BrokenSource.profile"
+        invalid_profiles = {
+            "missing-name": _profile_xml(
+                source_name,
+                [],
+                include_name=False,
+            ),
+            "root-mismatch": _profile_xml(
+                source_name,
+                [],
+                root_name="UnexpectedRoot",
+            ),
+            "name-mismatch": _profile_xml(
+                source_name,
+                [],
+                embedded_name="UnexpectedName",
+            ),
+        }
+        app_config = self.sim_root / "AppConfig/1.3.0/app.config"
+        before = app_config.read_bytes()
+
+        for case_name, profile_xml in invalid_profiles.items():
+            with self.subTest(case_name=case_name):
+                target_name = "Clone_" + case_name.replace("-", "_")
+                target_path = self.sim_root / "OptionProfiles" / (
+                    target_name + ".profile"
+                )
+                source_path.write_text(profile_xml, encoding="utf-8")
+                result = self._run(
+                    "--create-profile",
+                    target_name,
+                    "--source-profile",
+                    source_name,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(json.loads(result.stdout)["success"])
+                self.assertFalse(target_path.exists())
+                self.assertEqual(app_config.read_bytes(), before)
+
     def test_switch_creates_recoverable_backup(self) -> None:
         first = self._run("--switch-profile", "Beta")
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -3264,6 +4988,60 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             "Alpha",
         )
 
+    def test_restore_rejects_backup_pointing_to_invalid_profile_identity(
+        self,
+    ) -> None:
+        profile_name = "BrokenRestore"
+        profile_path = (
+            self.sim_root / "OptionProfiles/BrokenRestore.profile"
+        )
+        invalid_profiles = {
+            "missing-name": _profile_xml(
+                profile_name,
+                [],
+                include_name=False,
+            ),
+            "root-mismatch": _profile_xml(
+                profile_name,
+                [],
+                root_name="UnexpectedRoot",
+            ),
+            "name-mismatch": _profile_xml(
+                profile_name,
+                [],
+                embedded_name="UnexpectedName",
+            ),
+        }
+        app_config = self.sim_root / "AppConfig/1.3.0/app.config"
+        before = app_config.read_bytes()
+        backup_directory = (
+            self.sim_root
+            / ".toolbox-backups"
+            / "KopProfiles"
+            / "1.3"
+        )
+        backup_directory.mkdir(parents=True)
+        backup = backup_directory / "app.config.20260803-120000-000.bak"
+        backup_document = ET.parse(app_config)
+        backup_pointer = backup_document.find(
+            "./OptionPackageHandlingConfigurationSection/OptionProfile"
+        )
+        self.assertIsNotNone(backup_pointer)
+        backup_pointer.attrib["ProfileName"] = profile_name
+        backup_document.write(
+            backup,
+            encoding="utf-8",
+            xml_declaration=True,
+        )
+
+        for case_name, profile_xml in invalid_profiles.items():
+            with self.subTest(case_name=case_name):
+                profile_path.write_text(profile_xml, encoding="utf-8")
+                result = self._run("--restore-profile")
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(json.loads(result.stdout)["success"])
+                self.assertEqual(app_config.read_bytes(), before)
+
     def test_create_empty_profile_is_valid_and_isolated(self) -> None:
         alpha_before = (
             self.sim_root / "OptionProfiles/Alpha.profile"
@@ -3274,9 +5052,8 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         created = self.sim_root / "OptionProfiles/Empty_Test.profile"
         self.assertTrue(created.is_file())
-        root = ET.parse(created).getroot()
-        self.assertEqual(root.tag, "OptionProfileConfiguration")
-        self.assertIsNotNone(root.find("./OptionPackages"))
+        root = self._assert_profile_schema(created, "Empty_Test")
+        self.assertEqual(root.findall("./OptionPackages/*"), [])
         self.assertEqual(
             (self.sim_root / "OptionProfiles/Alpha.profile").read_bytes(),
             alpha_before,
@@ -3294,7 +5071,8 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         clone = self.sim_root / "OptionProfiles/Alpha_Copy.profile"
         self.assertTrue(clone.is_file())
-        self.assertEqual(clone.read_bytes(), source_before)
+        clone_root = self._assert_profile_schema(clone, "Alpha_Copy")
+        self._assert_profile_packages_unchanged(clone_root, source_before)
         self.assertEqual(source.read_bytes(), source_before)
 
     def test_rename_inactive_profile_preserves_content_and_backup(self) -> None:
@@ -3311,8 +5089,14 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         renamed = self.sim_root / "OptionProfiles/Production_Beta.profile"
         self.assertFalse(source.exists())
-        self.assertEqual(renamed.read_bytes(), source_before)
-        self.assertTrue(Path(payload["backupPath"]).is_file())
+        renamed_root = self._assert_profile_schema(
+            renamed,
+            "Production_Beta",
+        )
+        self._assert_profile_packages_unchanged(renamed_root, source_before)
+        backup = Path(payload["backupPath"])
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_bytes(), source_before)
         current = ET.parse(
             self.sim_root / "AppConfig/1.3.0/app.config"
         ).getroot()
@@ -3333,9 +5117,15 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             "Line_A",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"])
         renamed = self.sim_root / "OptionProfiles/Line_A.profile"
         self.assertFalse(source.exists())
-        self.assertEqual(renamed.read_bytes(), source_before)
+        renamed_root = self._assert_profile_schema(renamed, "Line_A")
+        self._assert_profile_packages_unchanged(renamed_root, source_before)
+        backup = Path(payload["backupPath"])
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_bytes(), source_before)
         current = ET.parse(
             self.sim_root / "AppConfig/1.3.0/app.config"
         ).getroot()
@@ -3405,6 +5195,744 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             payload["simCompatibility"],
             "iiQWorks.Sim [1.2.0;1.3.9]",
         )
+        self.assertTrue(
+            all(
+                dependency["ignoreDependencyInSimOptionManagement"]
+                is False
+                for dependency in payload["dependencies"]
+            )
+        )
+
+    def test_split_package_service_endpoints_do_not_cross_lifecycle_stages(
+        self,
+    ) -> None:
+        source = (
+            REPO_ROOT
+            / "src"
+            / "IiqWorksToolbox"
+            / "ToolboxServices.cs"
+        ).read_text(encoding="utf-8")
+        import_start = source.index(
+            "internal OperationResult ImportKopToRepository("
+        )
+        bind_start = source.index(
+            "internal OperationResult BindRepositoryPackageToProfile("
+        )
+        legacy_start = source.index(
+            "internal OperationResult InstallKop(",
+            bind_start,
+        )
+        import_body = source[import_start:bind_start]
+        bind_body = source[bind_start:legacy_start]
+
+        self.assertIn('"InstallIntoSoftwareRepo"', import_body)
+        self.assertNotIn('"InstallIntoSim"', import_body)
+        self.assertNotIn('"simProfile"', import_body)
+        self.assertIn('"InstallIntoSim"', bind_body)
+        self.assertNotIn('"InstallIntoSoftwareRepo"', bind_body)
+        self.assertNotIn("InstallKop(", bind_body)
+        self.assertIn("ReadRepositoryInstallCandidates", bind_body)
+        self.assertIn("KopInstallPlanner.Build", bind_body)
+        self.assertIn("ValidatePackageMutation(profileName)", bind_body)
+
+    def test_split_package_service_dry_runs_do_not_write_or_call_cockpit(
+        self,
+    ) -> None:
+        self._set_active_profile("Beta")
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        repository_before = {
+            str(item.relative_to(repository)): item.read_bytes()
+            for item in repository.rglob("*")
+            if item.is_file()
+        }
+        profiles_before = {
+            item.name: item.read_bytes()
+            for item in profiles.glob("*.profile")
+        }
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            imported = self._run_package_service_method(
+                "ImportKopToRepository",
+                cockpit_base=server.cockpit_base,
+                dry_run=True,
+                kop_path=self.sample_kop,
+            )
+            bound = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=True,
+                package_name="RAP.TeachTabProbe",
+                package_version="1.0.0.53",
+                profile_name="Beta",
+            )
+
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        self.assertEqual(bound.returncode, 0, bound.stderr)
+        self.assertTrue(json.loads(imported.stdout)["success"])
+        self.assertTrue(json.loads(bound.stdout)["success"])
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertEqual(
+            {
+                str(item.relative_to(repository)): item.read_bytes()
+                for item in repository.rglob("*")
+                if item.is_file()
+            },
+            repository_before,
+        )
+        self.assertEqual(
+            {
+                item.name: item.read_bytes()
+                for item in profiles.glob("*.profile")
+            },
+            profiles_before,
+        )
+
+    def test_import_kop_to_repository_never_binds_a_profile(self) -> None:
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        profiles_before = {
+            item.name: item.read_bytes()
+            for item in profiles.glob("*.profile")
+        }
+        target = (
+            repository
+            / "Sample.Package"
+            / "1.2.3.4"
+            / "Sample.Package.kop"
+        )
+        self.assertFalse(target.exists())
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "ImportKopToRepository",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                kop_path=self.sample_kop,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["success"])
+        self.assertEqual(target.read_bytes(), self.sample_kop.read_bytes())
+        self.assertEqual(len(server.httpd.repository_import_requests), 1)
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertEqual(
+            {
+                item.name: item.read_bytes()
+                for item in profiles.glob("*.profile")
+            },
+            profiles_before,
+        )
+
+    def test_import_kop_rejects_expected_identity_mismatches_without_writes(
+        self,
+    ) -> None:
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        expected_sha256 = hashlib.sha256(
+            self.sample_kop.read_bytes()
+        ).hexdigest()
+        before = self._snapshot_files(self.sim_root)
+        mismatches = (
+            ("Other.Package", "1.2.3.4", expected_sha256),
+            ("Sample.Package", "9.9.9.9", expected_sha256),
+            ("Sample.Package", "1.2.3.4", "0" * 64),
+        )
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            for expected_name, expected_version, expected_hash in mismatches:
+                with self.subTest(
+                    expected_name=expected_name,
+                    expected_version=expected_version,
+                    expected_sha256=expected_hash,
+                ):
+                    result = self._run_package_service_method(
+                        "ImportKopToRepository",
+                        cockpit_base=server.cockpit_base,
+                        dry_run=False,
+                        kop_path=self.sample_kop,
+                        expected_name=expected_name,
+                        expected_version=expected_version,
+                        expected_sha256=expected_hash,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(json.loads(result.stdout)["success"])
+
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertEqual(self._snapshot_files(self.sim_root), before)
+
+    def test_import_kop_accepts_matching_legacy_filename_without_reimport(
+        self,
+    ) -> None:
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        version_root = repository / "Sample.Package" / "1.2.3.4"
+        version_root.mkdir(parents=True)
+        legacy_kop = version_root / "legacy-cache.kop"
+        shutil.copy2(self.sample_kop, legacy_kop)
+        canonical_kop = version_root / "Sample.Package.kop"
+        expected_sha256 = hashlib.sha256(
+            self.sample_kop.read_bytes()
+        ).hexdigest()
+        before = self._snapshot_files(self.sim_root)
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "ImportKopToRepository",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                kop_path=self.sample_kop,
+                expected_name="Sample.Package",
+                expected_version="1.2.3.4",
+                expected_sha256=expected_sha256,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["success"])
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertFalse(canonical_kop.exists())
+        self.assertEqual(self._snapshot_files(self.sim_root), before)
+
+    def test_import_kop_rejects_conflicting_legacy_file_without_reimport(
+        self,
+    ) -> None:
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        version_root = repository / "Sample.Package" / "1.2.3.4"
+        version_root.mkdir(parents=True)
+        legacy_kop = version_root / "legacy-cache.kop"
+        _write_kop(
+            legacy_kop,
+            "Sample.Package",
+            (1, 2, 3, 4),
+            display_name="Conflicting Sample Package",
+        )
+        canonical_kop = version_root / "Sample.Package.kop"
+        expected_sha256 = hashlib.sha256(
+            self.sample_kop.read_bytes()
+        ).hexdigest()
+        before = self._snapshot_files(self.sim_root)
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "ImportKopToRepository",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                kop_path=self.sample_kop,
+                expected_name="Sample.Package",
+                expected_version="1.2.3.4",
+                expected_sha256=expected_sha256,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)["success"])
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertFalse(canonical_kop.exists())
+        self.assertEqual(self._snapshot_files(self.sim_root), before)
+
+    def test_bind_repository_package_only_updates_the_target_profile(
+        self,
+    ) -> None:
+        self._set_active_profile("Beta")
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        repository_before = {
+            str(item.relative_to(repository)): item.read_bytes()
+            for item in repository.rglob("*")
+            if item.is_file()
+        }
+        alpha_before = (profiles / "Alpha.profile").read_bytes()
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="RAP.TeachTabProbe",
+                package_version="1.0.0.53",
+                profile_name="Beta",
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["success"])
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(len(server.httpd.profile_bind_requests), 1)
+        request = server.httpd.profile_bind_requests[0]
+        self.assertEqual(request["simProfile"], "Beta")
+        self.assertEqual(request["simVersion"], "1.3")
+        self._assert_same_path(
+            request["items"][0]["targetFilePath"],
+            repository
+            / "RAP.TeachTabProbe"
+            / "1.0.0.53"
+            / "RAP.TeachTabProbe.kop",
+        )
+        beta_packages = {
+            (
+                item.findtext("Name"),
+                tuple(
+                    int(item.findtext(f"Version/{label}"))
+                    for label in ("Major", "Minor", "Build", "Revision")
+                ),
+            )
+            for item in ET.parse(profiles / "Beta.profile").findall(
+                ".//OptionPackageConfiguration"
+            )
+        }
+        self.assertIn(
+            ("RAP.TeachTabProbe", (1, 0, 0, 53)),
+            beta_packages,
+        )
+        self.assertEqual((profiles / "Alpha.profile").read_bytes(), alpha_before)
+        self.assertEqual(
+            {
+                str(item.relative_to(repository)): item.read_bytes()
+                for item in repository.rglob("*")
+                if item.is_file()
+            },
+            repository_before,
+        )
+
+    def test_bind_repository_package_installs_prerequisites_in_order(
+        self,
+    ) -> None:
+        self._set_active_profile("Beta")
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        for version in ((1, 5, 0, 0), (2, 1, 0, 0)):
+            version_text = ".".join(str(value) for value in version)
+            _write_kop(
+                repository
+                / "Fixture.Prerequisite"
+                / version_text
+                / "Fixture.Prerequisite.kop",
+                "Fixture.Prerequisite",
+                version,
+            )
+        _write_kop(
+            repository
+            / "Fixture.Root"
+            / "3.0.0.0"
+            / "Fixture.Root.kop",
+            "Fixture.Root",
+            (3, 0, 0, 0),
+            dependencies=[
+                ("Application", "IiQWorksSim", "[1.3;1.4)", True),
+                (
+                    "Option",
+                    "Fixture.Prerequisite",
+                    "[1.0;2.0)",
+                    True,
+                ),
+            ],
+        )
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="Fixture.Root",
+                package_version="3.0.0.0",
+                profile_name="Beta",
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"], payload["message"])
+        self.assertIn("补齐 1 个前置软件包", payload["message"])
+        self.assertEqual(len(server.httpd.profile_bind_requests), 1)
+        request_items = server.httpd.profile_bind_requests[0]["items"]
+        self.assertEqual(
+            [
+                (item["name"], item["version"])
+                for item in request_items
+            ],
+            [
+                ("Fixture.Prerequisite", "1.5.0.0"),
+                ("Fixture.Root", "3.0.0.0"),
+            ],
+        )
+        self._assert_same_path(
+            request_items[0]["targetFilePath"],
+            repository
+            / "Fixture.Prerequisite"
+            / "1.5.0.0"
+            / "Fixture.Prerequisite.kop",
+        )
+        beta_items = ET.parse(profiles / "Beta.profile").findall(
+            ".//OptionPackageConfiguration"
+        )
+        self.assertEqual(
+            [item.findtext("Name") for item in beta_items[-2:]],
+            ["Fixture.Prerequisite", "Fixture.Root"],
+        )
+
+    def test_bind_repository_package_skips_satisfied_prerequisite(
+        self,
+    ) -> None:
+        self._set_active_profile("Beta")
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        (profiles / "Beta.profile").write_text(
+            _profile_xml(
+                "Beta",
+                [
+                    ("PipelineSimulator", (0, 5, 1, 0)),
+                    ("Fixture.Prerequisite", (1, 5, 0, 0)),
+                ],
+            ),
+            encoding="utf-8",
+        )
+        _write_kop(
+            repository
+            / "Fixture.Prerequisite"
+            / "1.5.0.0"
+            / "Fixture.Prerequisite.kop",
+            "Fixture.Prerequisite",
+            (1, 5, 0, 0),
+        )
+        _write_kop(
+            repository
+            / "Fixture.Root"
+            / "3.0.0.0"
+            / "Fixture.Root.kop",
+            "Fixture.Root",
+            (3, 0, 0, 0),
+            dependencies=[
+                (
+                    "Option",
+                    "Fixture.Prerequisite",
+                    "[1.0;2.0)",
+                    True,
+                ),
+            ],
+        )
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="Fixture.Root",
+                package_version="3.0.0.0",
+                profile_name="Beta",
+            )
+
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"], payload["message"])
+        self.assertEqual(len(server.httpd.profile_bind_requests), 1)
+        self.assertEqual(
+            [
+                item["name"]
+                for item in server.httpd.profile_bind_requests[0]["items"]
+            ],
+            ["Fixture.Root"],
+        )
+
+    def test_bind_repository_package_ignores_dependency_marked_for_sim(
+        self,
+    ) -> None:
+        self._set_active_profile("Beta")
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        _write_kop(
+            repository
+            / "Fixture.Root"
+            / "3.0.0.0"
+            / "Fixture.Root.kop",
+            "Fixture.Root",
+            (3, 0, 0, 0),
+            dependencies=[
+                (
+                    "Option",
+                    "Fixture.NotRequiredInSim",
+                    "[1.0;2.0)",
+                    True,
+                ),
+            ],
+            ignore_dependency_in_sim=True,
+        )
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="Fixture.Root",
+                package_version="3.0.0.0",
+                profile_name="Beta",
+            )
+
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["success"], payload["message"])
+        self.assertEqual(len(server.httpd.profile_bind_requests), 1)
+        self.assertEqual(
+            [
+                item["name"]
+                for item in server.httpd.profile_bind_requests[0]["items"]
+            ],
+            ["Fixture.Root"],
+        )
+
+    def test_bind_repository_package_rejects_missing_prerequisite(
+        self,
+    ) -> None:
+        self._set_active_profile("Beta")
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        _write_kop(
+            repository
+            / "Fixture.Root"
+            / "3.0.0.0"
+            / "Fixture.Root.kop",
+            "Fixture.Root",
+            (3, 0, 0, 0),
+            dependencies=[
+                (
+                    "Option",
+                    "Fixture.Missing",
+                    "[1.0;2.0)",
+                    True,
+                ),
+            ],
+        )
+        before = (profiles / "Beta.profile").read_bytes()
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="Fixture.Root",
+                package_version="3.0.0.0",
+                profile_name="Beta",
+            )
+
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["success"])
+        self.assertIn("本地仓库没有满足范围的版本", payload["message"])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertEqual((profiles / "Beta.profile").read_bytes(), before)
+
+    def test_bind_repository_package_rejects_prerequisite_version_conflict(
+        self,
+    ) -> None:
+        self._set_active_profile("Beta")
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        (profiles / "Beta.profile").write_text(
+            _profile_xml(
+                "Beta",
+                [
+                    ("PipelineSimulator", (0, 5, 1, 0)),
+                    ("Fixture.Prerequisite", (2, 1, 0, 0)),
+                ],
+            ),
+            encoding="utf-8",
+        )
+        _write_kop(
+            repository
+            / "Fixture.Prerequisite"
+            / "1.5.0.0"
+            / "Fixture.Prerequisite.kop",
+            "Fixture.Prerequisite",
+            (1, 5, 0, 0),
+        )
+        _write_kop(
+            repository
+            / "Fixture.Root"
+            / "3.0.0.0"
+            / "Fixture.Root.kop",
+            "Fixture.Root",
+            (3, 0, 0, 0),
+            dependencies=[
+                (
+                    "Option",
+                    "Fixture.Prerequisite",
+                    "[1.0;2.0)",
+                    True,
+                ),
+            ],
+        )
+        before = (profiles / "Beta.profile").read_bytes()
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="Fixture.Root",
+                package_version="3.0.0.0",
+                profile_name="Beta",
+            )
+
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["success"])
+        self.assertIn("不会隐式替换版本", payload["message"])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertEqual((profiles / "Beta.profile").read_bytes(), before)
+
+    def test_bind_repository_package_rejects_inactive_profile_without_writes(
+        self,
+    ) -> None:
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        before = self._snapshot_files(self.sim_root)
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="RAP.TeachTabProbe",
+                package_version="1.0.0.53",
+                profile_name="Beta",
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)["success"])
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertEqual(self._snapshot_files(self.sim_root), before)
+
+    def test_bind_repository_package_rejects_expected_sha_mismatch(
+        self,
+    ) -> None:
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        before = self._snapshot_files(self.sim_root)
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="RAP.TeachTabProbe",
+                package_version="1.0.0.54",
+                profile_name="Alpha",
+                expected_sha256="0" * 64,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)["success"])
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
+        self.assertEqual(self._snapshot_files(self.sim_root), before)
+
+    def test_bind_repository_package_rejects_implicit_version_replacement(
+        self,
+    ) -> None:
+        repository = self.sim_root / ".software-repository"
+        profiles = self.sim_root / "OptionProfiles"
+        alpha = profiles / "Alpha.profile"
+        before = alpha.read_bytes()
+        with _CockpitRepositoryServer(
+            logged_in=True,
+            catalog=[],
+            details={},
+            download_files={},
+            repository_root=repository,
+            profiles_root=profiles,
+        ) as server:
+            result = self._run_package_service_method(
+                "BindRepositoryPackageToProfile",
+                cockpit_base=server.cockpit_base,
+                dry_run=False,
+                package_name="RAP.TeachTabProbe",
+                package_version="1.0.0.53",
+                profile_name="Alpha",
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["success"])
+        self.assertIn("不会隐式替换版本", payload["message"])
+        self.assertEqual(alpha.read_bytes(), before)
+        self.assertEqual(server.httpd.repository_import_requests, [])
+        self.assertEqual(server.httpd.profile_bind_requests, [])
 
     def test_install_dry_run_does_not_change_profile(self) -> None:
         profile = self.sim_root / "OptionProfiles/Alpha.profile"
@@ -3502,7 +6030,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (profiles / f"Auto{version.replace('.', '')}.profile").write_text(
-                _profile_xml([]),
+                _profile_xml(f"Auto{version.replace('.', '')}", []),
                 encoding="utf-8",
             )
             (kuka_install / f"iiQWorks.Sim {version}").mkdir(
@@ -3618,7 +6146,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
         (profiles / "Metadata.profile").write_text(
-            _profile_xml([]),
+            _profile_xml("Metadata", []),
             encoding="utf-8",
         )
         versioned_windows_binary = (
@@ -3710,7 +6238,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
         (profiles_root / "ConfigOnly.profile").write_text(
-            _profile_xml([]),
+            _profile_xml("ConfigOnly", []),
             encoding="utf-8",
         )
 
@@ -3785,11 +6313,14 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (profiles_root / "Common.profile").write_text(
-                _profile_xml([("Shared.Package", (1, 0, 0, 0))]),
+                _profile_xml(
+                    "Common",
+                    [("Shared.Package", (1, 0, 0, 0))],
+                ),
                 encoding="utf-8",
             )
             (profiles_root / f"Only{version.replace('.', '')}.profile").write_text(
-                _profile_xml([]),
+                _profile_xml(f"Only{version.replace('.', '')}", []),
                 encoding="utf-8",
             )
             (
@@ -3955,7 +6486,7 @@ class IiqWorksToolboxIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
         (manual_user / "OptionProfiles/Manual.profile").write_text(
-            _profile_xml([]),
+            _profile_xml("Manual", []),
             encoding="utf-8",
         )
         engine_config = manual_install / "VisualComponents.Engine.exe.config"

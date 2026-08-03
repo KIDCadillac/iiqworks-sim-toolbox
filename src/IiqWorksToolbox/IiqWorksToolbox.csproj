@@ -44,7 +44,13 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="AppRoute.cs" />
+    <Compile Include="WorkspaceContext.cs" />
+    <Compile Include="ResourceCatalogItem.cs" />
+    <Compile Include="ConfigurationWorkbenchPolicy.cs" />
+    <Compile Include="ConfigurationWorkbenchPanel.cs" />
     <Compile Include="ToolboxModels.cs" />
+    <Compile Include="KopInstallPlanning.cs" />
     <Compile Include="ToolboxUserSettings.cs" />
     <Compile Include="ToolboxServices.cs" />
     <Compile Include="VisualComponentsProcessControl.cs" />
@@ -58,6 +64,8 @@
     <Compile Include="LicenseCacheArchive.cs" />
     <Compile Include="ToolboxAuditLog.cs" />
     <Compile Include="ToolboxTheme.cs" />
+    <Compile Include="ToolboxMessageDialog.cs" />
+    <Compile Include="ToolboxNavigationRail.cs" />
     <Compile Include="DeviceManagerService.cs" />
     <Compile Include="DarkComboBox.cs" />
     <Compile Include="DarkTabControl.cs" />

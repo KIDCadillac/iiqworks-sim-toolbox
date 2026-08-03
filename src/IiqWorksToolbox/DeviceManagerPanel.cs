@@ -193,15 +193,16 @@ namespace IiqWorksToolbox
             };
             connectionCard.Controls.Add(loadInstancesButton);
 
-            usernameBox = NewSelectionCombo();
+            usernameBox = NewUsernameCombo();
             usernameBox.Location = new Point(76, 78);
             usernameBox.Size = new Size(194, 30);
+            PopulateUsernameCandidates(null);
             connectionCard.Controls.Add(usernameBox);
             connectionCard.Controls.Add(NewFieldLabel(
                 "用户名",
                 new Point(20, 84)));
 
-            loadUsersButton = NewButton("读取用户", false);
+            loadUsersButton = NewButton("验证登录", false);
             loadUsersButton.Location = new Point(278, 77);
             loadUsersButton.Size = new Size(112, 32);
             loadUsersButton.Click += async delegate
@@ -220,7 +221,7 @@ namespace IiqWorksToolbox
                 new Point(410, 84)));
 
             connectionStepLabel = NewLabel(
-                "步骤：选择主机 → 读取并选择实例 → 读取并选择用户 → 输入密码",
+                "步骤：选择主机 → 读取并选择实例 → 输入用户名和密码 → 验证",
                 8.2F,
                 FontStyle.Bold,
                 ToolboxTheme.Accent);
@@ -229,7 +230,7 @@ namespace IiqWorksToolbox
             connectionCard.Controls.Add(connectionStepLabel);
 
             var connectionHint = NewLabel(
-                "本机 localhost:5018 映射为 CLI *；连接信息只保留在当前窗口内。",
+                "组账号使用精确小写名（如 administrator / operator）；个体用户可手工输入；连接信息只保留在当前窗口内。",
                 8F,
                 FontStyle.Regular,
                 ToolboxTheme.Muted);
@@ -279,17 +280,31 @@ namespace IiqWorksToolbox
                 UpdateReportInstanceSummary();
                 UpdateConnectionControlState();
             };
-            usernameBox.SelectedIndexChanged += delegate
+            usernameBox.TextChanged += delegate
             {
                 if (updatingSelectionControls)
                 {
                     return;
                 }
-                if (!selectionState.SelectUser(SelectedInstanceUser()))
+                selectionState.SelectUser(null);
+                updatingSelectionControls = true;
+                try
                 {
-                    selectionState.SelectUser(null);
+                    passwordBox.Clear();
                 }
-                passwordBox.Clear();
+                finally
+                {
+                    updatingSelectionControls = false;
+                }
+                UpdateConnectionControlState();
+            };
+            passwordBox.TextChanged += delegate
+            {
+                if (updatingSelectionControls)
+                {
+                    return;
+                }
+                selectionState.SelectUser(null);
                 UpdateConnectionControlState();
             };
 
@@ -807,15 +822,19 @@ namespace IiqWorksToolbox
         private DeviceManagerConnection CreateConnection()
         {
             var instance = SelectedControllerInstance();
-            var user = SelectedInstanceUser();
             return new DeviceManagerConnection
             {
                 Address = instance != null && instance.Host != null
                     ? instance.Host.CliAddress
                     : SelectedCliAddress(),
-                Username = user == null ? null : user.Name,
+                Username = EnteredUsername(),
                 Password = passwordBox.Text,
             };
+        }
+
+        private string EnteredUsername()
+        {
+            return (usernameBox.Text ?? string.Empty).Trim();
         }
 
         private string SelectedCliAddress()
@@ -1058,14 +1077,32 @@ namespace IiqWorksToolbox
                 Report("请先读取并选择控制器实例。", false);
                 return;
             }
+            var requestedUsername = EnteredUsername();
+            if (string.IsNullOrWhiteSpace(requestedUsername))
+            {
+                Report("请输入现场实际使用的设备用户名。", false);
+                return;
+            }
+            if (string.IsNullOrEmpty(passwordBox.Text))
+            {
+                Report("请输入该设备用户名对应的密码。", false);
+                return;
+            }
 
-            ClearUsersAndSecret();
-            SetBusy(true, "正在从所选实例读取用户列表…");
+            selectionState.SelectUser(null);
+            var connection = new DeviceManagerConnection
+            {
+                Address = requestedInstance.Host.CliAddress,
+                Username = requestedUsername,
+                Password = passwordBox.Text,
+            };
+            SetBusy(true, "正在验证登录；验证成功后再按权限读取用户列表…");
             var shouldOpenUsers = false;
             try
             {
                 var result = await service.QueryInstanceUsersAsync(
-                    requestedInstance);
+                    requestedInstance,
+                    connection);
                 if (IsDisposed || Disposing ||
                     !selectionState.IsCurrentInstance(requestedInstance))
                 {
@@ -1076,16 +1113,11 @@ namespace IiqWorksToolbox
                 usernameBox.BeginUpdate();
                 try
                 {
-                    usernameBox.Items.Clear();
-                    if (result.Success)
-                    {
-                        foreach (var user in result.Users)
-                        {
-                            usernameBox.Items.Add(user);
-                        }
-                    }
+                    PopulateUsernameCandidates(
+                        result.UserListSucceeded ? result.Users : null);
                     usernameBox.SelectedIndex = -1;
-                    shouldOpenUsers = result.Success &&
+                    usernameBox.Text = requestedUsername;
+                    shouldOpenUsers = result.UserListSucceeded &&
                         result.Users.Count > 0;
                 }
                 finally
@@ -1094,10 +1126,38 @@ namespace IiqWorksToolbox
                     updatingSelectionControls = false;
                 }
 
+                if (result.AuthenticationSucceeded)
+                {
+                    var authenticatedUser = result.Users.FirstOrDefault(
+                        user => string.Equals(
+                            user.Name,
+                            requestedUsername,
+                            StringComparison.OrdinalIgnoreCase)) ??
+                        new DeviceManagerInstanceUser
+                        {
+                            Instance = requestedInstance,
+                            Name = requestedUsername,
+                        };
+                    selectionState.SelectUser(authenticatedUser);
+                }
+                else
+                {
+                    updatingSelectionControls = true;
+                    try
+                    {
+                        passwordBox.Clear();
+                    }
+                    finally
+                    {
+                        updatingSelectionControls = false;
+                    }
+                }
+
                 SetUserQueryOutput(result);
             }
             finally
             {
+                connection.ClearSecret();
                 if (!IsDisposed && !Disposing)
                 {
                     SetBusy(false, null);
@@ -1117,25 +1177,59 @@ namespace IiqWorksToolbox
                 Report(overviewOutput.Text, false);
                 return;
             }
-            if (!result.Success)
+            if (!result.AuthenticationSucceeded)
+            {
+                switch (result.Failure)
+                {
+                    case DeviceManagerAuthenticationFailure.Throttled:
+                        overviewOutput.Text =
+                            "KDM 已临时限制登录尝试。请等待限制解除后再试；" +
+                            "密码已从当前输入框清除。";
+                        break;
+                    case DeviceManagerAuthenticationFailure.Unreachable:
+                        overviewOutput.Text =
+                            "当前无法连接到所选 KDM 目标。请确认实例正在运行；" +
+                            "密码已从当前输入框清除。";
+                        break;
+                    case DeviceManagerAuthenticationFailure.PermissionDenied:
+                        overviewOutput.Text =
+                            "当前身份无权执行登录验证。请改用具备诊断权限的身份；" +
+                            "密码已从当前输入框清除。";
+                        break;
+                    case DeviceManagerAuthenticationFailure.InvalidCredentials:
+                        overviewOutput.Text =
+                            "KDM 未接受当前登录凭据。请核对精确小写用户名和现场密码；" +
+                            "不要填写中文角色名或 Cockpit 在线账号；" +
+                            "密码已从当前输入框清除。";
+                        break;
+                    default:
+                        overviewOutput.Text =
+                            "KDM 登录验证失败，但不能据此断定密码错误；" +
+                            "密码已从当前输入框清除。";
+                        break;
+                }
+            }
+            else if (!result.UserListSucceeded)
             {
                 overviewOutput.Text =
-                    "用户列表读取失败。KDM 可能拒绝未认证的用户查询；" +
-                    "本轮不会回退到手工用户名。";
+                    "登录验证成功。当前身份无权读取用户列表或列表接口暂不可用；" +
+                    "这不会阻止本次诊断操作。";
             }
             else if (result.Users.Count == 0)
             {
-                overviewOutput.Text = "所选实例未返回可选择的用户。";
+                overviewOutput.Text =
+                    "登录验证成功，但所选主机未返回用户列表；" +
+                    "当前登录名仍可用于诊断操作。";
             }
             else
             {
                 overviewOutput.Text =
-                    "已读取 " + result.Users.Count +
-                    " 个实例用户；请选择一个用户后再输入密码。";
+                    "登录验证成功，已读取 " + result.Users.Count +
+                    " 个实例用户；当前登录名已通过验证。";
             }
             overviewOutput.SelectionStart = 0;
             overviewOutput.SelectionLength = 0;
-            Report(result.Message, result.Success);
+            Report(result.Message, result.AuthenticationSucceeded);
         }
 
         private void ClearInstancesAndDownstream()
@@ -1166,18 +1260,52 @@ namespace IiqWorksToolbox
             updatingSelectionControls = true;
             try
             {
-                usernameBox.Items.Clear();
+                PopulateUsernameCandidates(null);
                 usernameBox.SelectedIndex = -1;
+                usernameBox.Text = string.Empty;
+                passwordBox.Clear();
             }
             finally
             {
                 updatingSelectionControls = false;
             }
-            passwordBox.Clear();
             if (overviewOutput != null)
             {
                 overviewOutput.Text =
-                    "请选择所选实例的用户。";
+                    "请输入现场实际用户名和密码，再验证登录。";
+            }
+        }
+
+        private void PopulateUsernameCandidates(
+            IEnumerable<DeviceManagerInstanceUser> users)
+        {
+            usernameBox.Items.Clear();
+            var groupUsernames = new[]
+            {
+                "operator",
+                "user",
+                "expert",
+                "safety-maintenance-technician",
+                "administrator",
+                "it-configurator",
+                "identity-manager",
+            };
+            foreach (var username in groupUsernames)
+            {
+                usernameBox.Items.Add(username);
+            }
+            var names = new HashSet<string>(
+                groupUsernames,
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var user in users ??
+                Enumerable.Empty<DeviceManagerInstanceUser>())
+            {
+                if (user != null &&
+                    !string.IsNullOrWhiteSpace(user.Name) &&
+                    names.Add(user.Name.Trim()))
+                {
+                    usernameBox.Items.Add(user);
+                }
             }
         }
 
@@ -1223,15 +1351,25 @@ namespace IiqWorksToolbox
             var selectedInstance = SelectedControllerInstance();
             var hasInstance = hasHost && selectedInstance != null &&
                 selectionState.IsCurrentInstance(selectedInstance);
-            var selectedUser = SelectedInstanceUser();
-            var hasUser = hasInstance && selectedUser != null &&
-                object.ReferenceEquals(selectionState.User, selectedUser);
+            var enteredUsername = EnteredUsername();
+            var hasUsername = hasInstance &&
+                !string.IsNullOrWhiteSpace(enteredUsername);
+            var hasPassword = hasUsername &&
+                !string.IsNullOrEmpty(passwordBox.Text);
+            var authenticated = hasPassword &&
+                selectionState.User != null &&
+                object.ReferenceEquals(
+                    selectionState.User.Instance,
+                    selectedInstance) &&
+                string.Equals(
+                    selectionState.User.Name,
+                    enteredUsername,
+                    StringComparison.OrdinalIgnoreCase);
             loadInstancesButton.Enabled = interactive && hasHost;
             controllerInstanceBox.Enabled = interactive && hasHost;
-            loadUsersButton.Enabled = interactive && hasInstance;
-            usernameBox.Enabled = interactive && hasInstance;
-            passwordBox.Enabled = interactive && hasUser &&
-                selectionState.CanEnterPassword;
+            loadUsersButton.Enabled = interactive && hasPassword;
+            usernameBox.Enabled = interactive;
+            passwordBox.Enabled = interactive && hasUsername;
             foreach (var button in actionButtons)
             {
                 button.Enabled = false;
@@ -1239,6 +1377,22 @@ namespace IiqWorksToolbox
             if (queryInstancesButton != null)
             {
                 queryInstancesButton.Enabled = interactive && hasHost;
+            }
+            if (realtimeButton != null)
+            {
+                realtimeButton.Enabled = interactive && authenticated;
+            }
+            if (showReportsButton != null)
+            {
+                showReportsButton.Enabled = interactive && authenticated;
+            }
+            if (createReportButton != null)
+            {
+                createReportButton.Enabled = interactive && authenticated;
+            }
+            if (downloadReportsButton != null)
+            {
+                downloadReportsButton.Enabled = interactive && authenticated;
             }
             if (!available)
             {
@@ -1258,16 +1412,28 @@ namespace IiqWorksToolbox
                     "步骤：读取并明确选择一个控制器/VRC 实例。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
-            else if (!hasUser)
+            else if (!hasUsername)
             {
                 connectionStepLabel.Text =
-                    "步骤：读取并明确选择所选实例的用户。";
+                    "步骤：输入现场实际用户名；候选名不代表账号一定存在。";
+                connectionStepLabel.ForeColor = ToolboxTheme.Accent;
+            }
+            else if (!hasPassword)
+            {
+                connectionStepLabel.Text =
+                    "步骤：输入设备密码，再点击“验证登录”。";
+                connectionStepLabel.ForeColor = ToolboxTheme.Accent;
+            }
+            else if (!authenticated)
+            {
+                connectionStepLabel.Text =
+                    "步骤：点击“验证登录”确认当前凭据。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
             else
             {
                 connectionStepLabel.Text =
-                    "步骤：输入设备密码；认证操作将在下一轮接入。";
+                    "凭据已验证：可以读取实时状态或执行诊断报告操作。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
         }
@@ -1507,6 +1673,22 @@ namespace IiqWorksToolbox
                 Font = new Font("Microsoft YaHei UI", 8.8F),
                 IntegralHeight = false,
                 DropDownHeight = 220,
+            };
+        }
+
+        private static DarkComboBox NewUsernameCombo()
+        {
+            return new DarkComboBox(
+                ToolboxTheme.Surface,
+                ToolboxTheme.Selection,
+                ToolboxTheme.Text,
+                ToolboxTheme.Muted,
+                ComboBoxStyle.DropDown)
+            {
+                Font = new Font("Microsoft YaHei UI", 8.8F),
+                IntegralHeight = false,
+                DropDownHeight = 220,
+                MaxLength = 256,
             };
         }
 

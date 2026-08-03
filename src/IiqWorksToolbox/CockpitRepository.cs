@@ -137,6 +137,7 @@ namespace IiqWorksToolbox
         internal string Type { get; set; }
         internal string TargetFilePath { get; set; }
         internal string Sha256 { get; set; }
+        internal string EmbeddedName { get; set; }
         internal bool Success { get; set; }
         internal bool FileExists { get; set; }
         internal bool HashVerified { get; set; }
@@ -162,10 +163,137 @@ namespace IiqWorksToolbox
         }
     }
 
+    internal sealed class CockpitServiceStartAttempt
+    {
+        internal bool Success { get; private set; }
+        internal bool ServiceStarted { get; private set; }
+        internal bool HiddenStart { get; private set; }
+        internal bool CockpitUiStarted { get; private set; }
+        internal string Error { get; private set; }
+
+        internal static CockpitServiceStartAttempt ReadyToWait(
+            bool serviceStarted,
+            bool hiddenStart,
+            bool cockpitUiStarted)
+        {
+            return new CockpitServiceStartAttempt
+            {
+                Success = true,
+                ServiceStarted = serviceStarted,
+                HiddenStart = hiddenStart,
+                CockpitUiStarted = cockpitUiStarted,
+            };
+        }
+
+        internal static CockpitServiceStartAttempt Fail(string error)
+        {
+            return new CockpitServiceStartAttempt
+            {
+                Success = false,
+                Error = error,
+            };
+        }
+    }
+
+    internal sealed class CockpitServiceReadinessOutcome
+    {
+        internal bool Ready { get; set; }
+        internal bool ServiceStarted { get; set; }
+        internal bool HiddenStart { get; set; }
+        internal bool CockpitUiStarted { get; set; }
+        internal bool PostAllowed { get; set; }
+        internal string Error { get; set; }
+    }
+
+    internal static class CockpitServiceReadinessPolicy
+    {
+        internal static CockpitServiceReadinessOutcome Ensure(
+            Func<bool> probe,
+            Func<CockpitServiceStartAttempt> startService,
+            Action wait,
+            int maximumAttempts,
+            string timeoutError)
+        {
+            if (probe == null)
+            {
+                throw new ArgumentNullException("probe");
+            }
+            if (startService == null)
+            {
+                throw new ArgumentNullException("startService");
+            }
+            if (wait == null)
+            {
+                throw new ArgumentNullException("wait");
+            }
+            if (maximumAttempts < 1)
+            {
+                throw new ArgumentOutOfRangeException("maximumAttempts");
+            }
+
+            if (probe())
+            {
+                return new CockpitServiceReadinessOutcome
+                {
+                    Ready = true,
+                    PostAllowed = true,
+                };
+            }
+
+            CockpitServiceStartAttempt start;
+            try
+            {
+                start = startService();
+            }
+            catch (Exception ex)
+            {
+                start = CockpitServiceStartAttempt.Fail(
+                    "Cockpit 后台服务启动失败：" + ex.Message);
+            }
+            if (start == null || !start.Success)
+            {
+                return new CockpitServiceReadinessOutcome
+                {
+                    Error = start == null
+                        ? "Cockpit 后台服务启动没有返回结果。"
+                        : start.Error,
+                };
+            }
+
+            for (var attempt = 0; attempt < maximumAttempts; attempt++)
+            {
+                if (probe())
+                {
+                    return new CockpitServiceReadinessOutcome
+                    {
+                        Ready = true,
+                        ServiceStarted = start.ServiceStarted,
+                        HiddenStart = start.HiddenStart,
+                        CockpitUiStarted = start.CockpitUiStarted,
+                        PostAllowed = true,
+                    };
+                }
+                if (attempt + 1 < maximumAttempts)
+                {
+                    wait();
+                }
+            }
+
+            return new CockpitServiceReadinessOutcome
+            {
+                ServiceStarted = start.ServiceStarted,
+                HiddenStart = start.HiddenStart,
+                CockpitUiStarted = start.CockpitUiStarted,
+                Error = timeoutError,
+            };
+        }
+    }
+
     internal sealed partial class ToolboxService
     {
         private const string CockpitDetailsCacheFormat =
             "IiqWorksToolbox.CockpitDetails/1";
+        private static readonly object CockpitServiceStartGate = new object();
 
         internal OperationResult OpenCockpitLogin()
         {
@@ -249,89 +377,129 @@ namespace IiqWorksToolbox
             out bool serviceStarted,
             out string error)
         {
-            serviceStarted = false;
-            error = null;
-            bool ignored;
-            if (TryReadCockpitLoginState(out ignored))
+            lock (CockpitServiceStartGate)
             {
-                return true;
-            }
-
-            if (!paths.CockpitFeatureAvailable)
-            {
-                error =
-                    "未安装 iiQWorks.Cockpit 1.4，" +
-                    "在线目录、登录和下载功能不可用。";
-                return false;
-            }
-
-            if (string.Equals(
-                    Environment.GetEnvironmentVariable(
-                        "IIQWORKS_TOOLBOX_DISABLE_COCKPIT_AUTOSTART"),
-                    "1",
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                error = "Cockpit 后台服务不可用，且当前已禁用自动启动。";
-                return false;
-            }
-
-            var running = Process.GetProcessesByName(
-                "Kuka.Cockpit.Service");
-            try
-            {
-                if (running.Length == 0)
-                {
-                    var executable = paths.CockpitServicePath;
-                    if (string.IsNullOrWhiteSpace(executable) ||
-                        !File.Exists(executable))
+                var outcome = CockpitServiceReadinessPolicy.Ensure(
+                    delegate
                     {
-                        error =
-                            "未找到 Cockpit 后台服务。" +
-                            "请在“路径设置”中选择 Kuka.Cockpit.Service.exe。";
-                        return false;
-                    }
-                    if (!string.Equals(
-                            Path.GetFileName(executable),
-                            "Kuka.Cockpit.Service.exe",
-                            StringComparison.OrdinalIgnoreCase))
+                        bool loggedIn;
+                        return TryReadCockpitLoginState(out loggedIn);
+                    },
+                    delegate
                     {
-                        error =
-                            "Cockpit 后台服务路径不是 " +
-                            "Kuka.Cockpit.Service.exe，已拒绝启动。";
-                        return false;
-                    }
+                        if (!paths.CockpitFeatureAvailable)
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "未安装 iiQWorks.Cockpit 1.4，" +
+                                "后台仓库接口不可用。");
+                        }
+                        if (string.Equals(
+                                Environment.GetEnvironmentVariable(
+                                    "IIQWORKS_TOOLBOX_DISABLE_COCKPIT_AUTOSTART"),
+                                "1",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务不可用，且当前已禁用自动启动。");
+                        }
 
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = executable,
-                        WorkingDirectory = Path.GetDirectoryName(executable),
-                        UseShellExecute = true,
-                        WindowStyle = ProcessWindowStyle.Hidden,
-                    });
-                    serviceStarted = true;
-                }
-            }
-            finally
-            {
-                foreach (var process in running)
-                {
-                    process.Dispose();
-                }
-            }
+                        var running = Process.GetProcessesByName(
+                            "Kuka.Cockpit.Service");
+                        try
+                        {
+                            var activeProcessFound = false;
+                            foreach (var process in running)
+                            {
+                                try
+                                {
+                                    activeProcessFound = !process.HasExited &&
+                                        process.Threads.Count > 0;
+                                }
+                                catch
+                                {
+                                    activeProcessFound = false;
+                                }
+                                if (activeProcessFound)
+                                {
+                                    break;
+                                }
+                            }
+                            if (activeProcessFound)
+                            {
+                                return CockpitServiceStartAttempt.ReadyToWait(
+                                    false,
+                                    true,
+                                    false);
+                            }
+                        }
+                        finally
+                        {
+                            foreach (var process in running)
+                            {
+                                process.Dispose();
+                            }
+                        }
 
-            for (var attempt = 0; attempt < 40; attempt++)
-            {
-                if (TryReadCockpitLoginState(out ignored))
-                {
-                    return true;
-                }
-                Thread.Sleep(250);
-            }
+                        var executable = paths.CockpitServicePath;
+                        if (string.IsNullOrWhiteSpace(executable) ||
+                            !File.Exists(executable))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "未找到 Cockpit 后台服务。" +
+                                "请在“路径设置”中选择 Kuka.Cockpit.Service.exe。");
+                        }
+                        if (!string.Equals(
+                                Path.GetFileName(executable),
+                                "Kuka.Cockpit.Service.exe",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务路径不是 " +
+                                "Kuka.Cockpit.Service.exe，已拒绝启动。");
+                        }
 
-            error =
-                "Cockpit 后台服务未在 10 秒内就绪。" +
-                "请确认 Cockpit 1.4 安装完整，或手动打开 Cockpit 后重试。";
-            return false;
+                        var version = FileVersionInfo.GetVersionInfo(executable);
+                        if (!string.Equals(
+                                version.ProductName,
+                                "iiQWorks.Cockpit",
+                                StringComparison.OrdinalIgnoreCase) ||
+                            string.IsNullOrWhiteSpace(version.CompanyName) ||
+                            !version.CompanyName.StartsWith(
+                                "KUKA",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务身份校验失败，已拒绝启动。");
+                        }
+
+                        var started = Process.Start(new ProcessStartInfo
+                        {
+                            FileName = executable,
+                            WorkingDirectory = Path.GetDirectoryName(executable),
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            WindowStyle = ProcessWindowStyle.Hidden,
+                        });
+                        if (started == null)
+                        {
+                            return CockpitServiceStartAttempt.Fail(
+                                "Cockpit 后台服务启动没有返回进程。");
+                        }
+                        started.Dispose();
+                        return CockpitServiceStartAttempt.ReadyToWait(
+                            true,
+                            true,
+                            false);
+                    },
+                    delegate { Thread.Sleep(250); },
+                    80,
+                    "Cockpit 后台服务未在 20 秒内就绪。" +
+                        "请检查 Cockpit 安装或工具箱日志；" +
+                        "工具箱没有启动 Cockpit 主界面。");
+                serviceStarted = outcome.ServiceStarted;
+                error = outcome.Error;
+                return outcome.Ready;
+            }
         }
 
         private bool TryReadCockpitLoginState(out bool loggedIn)

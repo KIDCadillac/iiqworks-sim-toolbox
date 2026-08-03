@@ -22,27 +22,133 @@ namespace IiqWorksToolbox
 
     internal sealed class VisualComponentsEngineStopResult
     {
+        internal const string InvalidRequest = "invalid-request";
+        internal const string NoAllowedInstallRoot = "no-allowed-install-root";
+        internal const string ProcessStateUnreadable = "process-state-unreadable";
+        internal const string OwnerRejected = "owner-rejected";
+        internal const string NameMismatch = "name-mismatch";
+        internal const string SessionMismatch = "session-mismatch";
+        internal const string StartTimeMismatch = "start-time-mismatch";
+        internal const string PathUnreadable = "path-unreadable";
+        internal const string PathOutsideOfficialRoot =
+            "path-outside-official-root";
+
+        private readonly HashSet<string> rejectionReasons =
+            new HashSet<string>(StringComparer.Ordinal);
+
         internal int Requested { get; set; }
         internal int Stopped { get; set; }
         internal int AlreadyExited { get; set; }
         internal int Rejected { get; set; }
         internal int Failed { get; set; }
 
+        internal IEnumerable<string> RejectionReasons
+        {
+            get { return rejectionReasons.OrderBy(item => item).ToArray(); }
+        }
+
+        internal void AddRejection(string reason)
+        {
+            Rejected++;
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                rejectionReasons.Add(reason);
+            }
+        }
+
+        internal int GetHelperExitCode()
+        {
+            if (Rejected == 0 && Failed == 0)
+            {
+                return 0;
+            }
+            if (Failed > 0)
+            {
+                return 2;
+            }
+            if (rejectionReasons.Contains(PathOutsideOfficialRoot))
+            {
+                return 21;
+            }
+            if (rejectionReasons.Contains(PathUnreadable))
+            {
+                return 22;
+            }
+            if (rejectionReasons.Contains(OwnerRejected))
+            {
+                return 23;
+            }
+            if (rejectionReasons.Contains(NameMismatch) ||
+                rejectionReasons.Contains(SessionMismatch) ||
+                rejectionReasons.Contains(StartTimeMismatch))
+            {
+                return 24;
+            }
+            if (rejectionReasons.Contains(InvalidRequest) ||
+                rejectionReasons.Contains(NoAllowedInstallRoot))
+            {
+                return 25;
+            }
+            if (rejectionReasons.Contains(ProcessStateUnreadable))
+            {
+                return 26;
+            }
+            return 20;
+        }
+
         internal OperationResult ToOperationResult()
         {
             var success = Rejected == 0 && Failed == 0;
+            var reasonSummary = BuildReasonSummary();
             var message = string.Format(
                 CultureInfo.InvariantCulture,
                 success
                     ? "VC 后台进程处理完成：已结束 {0} 个，已退出 {1} 个。"
-                    : "VC 后台进程处理未完全成功：已结束 {0} 个，已退出 {1} 个，安全校验拒绝 {2} 个，失败 {3} 个。",
+                    : "VC 后台进程处理未完全成功：已结束 {0} 个，已退出 {1} 个，安全校验拒绝 {2} 个，失败 {3} 个。{4}",
                 Stopped,
                 AlreadyExited,
                 Rejected,
-                Failed);
+                Failed,
+                reasonSummary);
             return success
                 ? OperationResult.Ok(message, null)
                 : OperationResult.Fail(message);
+        }
+
+        private string BuildReasonSummary()
+        {
+            var labels = rejectionReasons.Select(reason =>
+            {
+                switch (reason)
+                {
+                    case InvalidRequest:
+                        return "调用会话或目标参数无效";
+                    case NoAllowedInstallRoot:
+                        return "未找到受支持的官方安装目录";
+                    case ProcessStateUnreadable:
+                        return "进程状态无法读取";
+                    case OwnerRejected:
+                        return "进程所属用户无法核对或不匹配";
+                    case NameMismatch:
+                        return "进程名称已变化";
+                    case SessionMismatch:
+                        return "Windows 会话已变化";
+                    case StartTimeMismatch:
+                        return "启动时间已变化或无法读取";
+                    case PathUnreadable:
+                        return "安装路径无法读取";
+                    case PathOutsideOfficialRoot:
+                        return "不属于受支持的官方安装目录";
+                    default:
+                        return null;
+                }
+            })
+                .Where(label => !string.IsNullOrWhiteSpace(label))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            return labels.Length == 0
+                ? string.Empty
+                : " 原因：" + string.Join("、", labels) + "。";
         }
     }
 
@@ -53,6 +159,13 @@ namespace IiqWorksToolbox
             "VisualComponents.Engine.exe";
         internal const int MaximumTargetCount = 8;
 
+        internal static bool ShouldOfferProcessForTermination(
+            bool hasExited,
+            int threadCount)
+        {
+            return !hasExited && threadCount != 0;
+        }
+
         internal static bool IsEligibleVisualComponentsEngineTarget(
             string processName,
             string executablePath,
@@ -62,18 +175,51 @@ namespace IiqWorksToolbox
             long expectedStartTimeUtcTicks,
             IEnumerable<string> allowedInstallRoots)
         {
-            if (!string.Equals(
+            return string.IsNullOrWhiteSpace(
+                GetEligibilityRejectionReason(
                     processName,
-                    EngineProcessName,
-                    StringComparison.OrdinalIgnoreCase) ||
-                sessionId != expectedSessionId ||
-                expectedStartTimeUtcTicks <= 0 ||
-                actualStartTimeUtcTicks <= 0 ||
-                actualStartTimeUtcTicks != expectedStartTimeUtcTicks ||
-                string.IsNullOrWhiteSpace(executablePath) ||
-                allowedInstallRoots == null)
+                    executablePath,
+                    sessionId,
+                    actualStartTimeUtcTicks,
+                    expectedSessionId,
+                    expectedStartTimeUtcTicks,
+                    allowedInstallRoots));
+        }
+
+        internal static string GetEligibilityRejectionReason(
+            string processName,
+            string executablePath,
+            int sessionId,
+            long actualStartTimeUtcTicks,
+            int expectedSessionId,
+            long expectedStartTimeUtcTicks,
+            IEnumerable<string> allowedInstallRoots)
+        {
+            if (!string.Equals(
+                processName,
+                EngineProcessName,
+                StringComparison.OrdinalIgnoreCase))
             {
-                return false;
+                return VisualComponentsEngineStopResult.NameMismatch;
+            }
+            if (sessionId != expectedSessionId)
+            {
+                return VisualComponentsEngineStopResult.SessionMismatch;
+            }
+            if (expectedStartTimeUtcTicks <= 0 ||
+                actualStartTimeUtcTicks <= 0 ||
+                actualStartTimeUtcTicks != expectedStartTimeUtcTicks)
+            {
+                return VisualComponentsEngineStopResult.StartTimeMismatch;
+            }
+            if (string.IsNullOrWhiteSpace(executablePath))
+            {
+                return VisualComponentsEngineStopResult.PathUnreadable;
+            }
+            if (allowedInstallRoots == null)
+            {
+                return VisualComponentsEngineStopResult
+                    .PathOutsideOfficialRoot;
             }
 
             string candidatePath;
@@ -83,7 +229,7 @@ namespace IiqWorksToolbox
             }
             catch
             {
-                return false;
+                return VisualComponentsEngineStopResult.PathUnreadable;
             }
 
             foreach (var root in allowedInstallRoots)
@@ -102,7 +248,7 @@ namespace IiqWorksToolbox
                         allowedPath,
                         StringComparison.OrdinalIgnoreCase))
                     {
-                        return true;
+                        return null;
                     }
                 }
                 catch
@@ -110,7 +256,107 @@ namespace IiqWorksToolbox
                 }
             }
 
-            return false;
+            return VisualComponentsEngineStopResult.PathOutsideOfficialRoot;
+        }
+
+        internal static IList<string>
+            FindOfficialVisualComponentsInstallRoots(
+                IEnumerable<string> productParentRoots)
+        {
+            var result = new List<string>();
+            if (productParentRoots == null)
+            {
+                return result;
+            }
+
+            foreach (var parentRoot in productParentRoots)
+            {
+                string normalizedParent;
+                try
+                {
+                    normalizedParent = Path.GetFullPath(parentRoot);
+                }
+                catch
+                {
+                    continue;
+                }
+                if (!Directory.Exists(normalizedParent))
+                {
+                    continue;
+                }
+
+                var parentName = new DirectoryInfo(normalizedParent).Name;
+                string[] supportedPrefixes;
+                if (string.Equals(
+                    parentName,
+                    "KUKA",
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    supportedPrefixes = new[]
+                    {
+                        "iiQWorks.Sim ",
+                        "KUKA.Sim ",
+                    };
+                }
+                else if (string.Equals(
+                    parentName,
+                    "Visual Components",
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    supportedPrefixes = new[] { "Visual Components " };
+                }
+                else
+                {
+                    continue;
+                }
+
+                IEnumerable<string> productRoots;
+                try
+                {
+                    productRoots = Directory.EnumerateDirectories(
+                        normalizedParent,
+                        "*",
+                        SearchOption.TopDirectoryOnly).ToArray();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (var productRoot in productRoots)
+                {
+                    try
+                    {
+                        var directory = new DirectoryInfo(productRoot);
+                        if ((directory.Attributes &
+                                FileAttributes.ReparsePoint) != 0 ||
+                            !supportedPrefixes.Any(prefix =>
+                                directory.Name.StartsWith(
+                                    prefix,
+                                    StringComparison.OrdinalIgnoreCase)))
+                        {
+                            continue;
+                        }
+
+                        var normalizedProductRoot = Path.GetFullPath(
+                            directory.FullName);
+                        if (File.Exists(Path.Combine(
+                            normalizedProductRoot,
+                            EngineExecutableName)))
+                        {
+                            result.Add(normalizedProductRoot);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
+            return result
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(item => item, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         internal static string SerializeTargetSpecification(
@@ -452,6 +698,30 @@ namespace IiqWorksToolbox
                             continue;
                         }
 
+                        var hasExited = false;
+                        var threadCount = -1;
+                        try
+                        {
+                            hasExited = process.HasExited;
+                        }
+                        catch
+                        {
+                        }
+                        try
+                        {
+                            threadCount = process.Threads.Count;
+                        }
+                        catch
+                        {
+                        }
+                        if (!VisualComponentsProcessControl
+                            .ShouldOfferProcessForTermination(
+                                hasExited,
+                                threadCount))
+                        {
+                            continue;
+                        }
+
                         var item = new VisualComponentsEngineProcessInfo
                         {
                             ProcessId = process.Id,
@@ -514,14 +784,23 @@ namespace IiqWorksToolbox
                 expectedSessionId != Process.GetCurrentProcess().SessionId ||
                 requestedTargets.Count == 0)
             {
-                result.Rejected = Math.Max(1, requestedTargets.Count);
+                var rejectedCount = Math.Max(1, requestedTargets.Count);
+                for (var index = 0; index < rejectedCount; index++)
+                {
+                    result.AddRejection(
+                        VisualComponentsEngineStopResult.InvalidRequest);
+                }
                 return result;
             }
 
             var allowedInstallRoots = GetAllowedVisualComponentsInstallRoots();
             if (allowedInstallRoots.Count == 0)
             {
-                result.Rejected = requestedTargets.Count;
+                foreach (var ignored in requestedTargets)
+                {
+                    result.AddRejection(
+                        VisualComponentsEngineStopResult.NoAllowedInstallRoot);
+                }
                 return result;
             }
 
@@ -567,12 +846,23 @@ namespace IiqWorksToolbox
             {
                 try
                 {
+                    string rejectionReason;
+                    bool alreadyExited;
                     if (!ValidateResolvedTarget(
-                        process,
-                        target,
-                        allowedInstallRoots))
+                            process,
+                            target,
+                            allowedInstallRoots,
+                            out rejectionReason,
+                            out alreadyExited))
                     {
-                        result.Rejected++;
+                        if (alreadyExited)
+                        {
+                            result.AlreadyExited++;
+                        }
+                        else
+                        {
+                            result.AddRejection(rejectionReason);
+                        }
                         return;
                     }
 
@@ -599,35 +889,76 @@ namespace IiqWorksToolbox
         private static bool ValidateResolvedTarget(
             Process process,
             VisualComponentsEngineProcessInfo target,
-            IEnumerable<string> allowedInstallRoots)
+            IEnumerable<string> allowedInstallRoots,
+            out string rejectionReason,
+            out bool alreadyExited)
         {
+            rejectionReason = null;
+            alreadyExited = false;
             try
             {
                 if (process.HasExited)
                 {
+                    alreadyExited = true;
                     return false;
                 }
 
                 if (!IsOwnedByCurrentWindowsUser(process.Id))
                 {
+                    rejectionReason =
+                        VisualComponentsEngineStopResult.OwnerRejected;
                     return false;
                 }
 
                 var actualStartTimeUtcTicks = target.StartTimeFromWmi
                     ? ReadWmiProcessStartTimeUtcTicks(process.Id)
                     : ReadDirectProcessStartTimeUtcTicks(process);
-                return VisualComponentsProcessControl
-                    .IsEligibleVisualComponentsEngineTarget(
-                        process.ProcessName,
-                        process.MainModule.FileName,
-                        process.SessionId,
+                string processName;
+                int sessionId;
+                try
+                {
+                    processName = process.ProcessName;
+                    sessionId = process.SessionId;
+                }
+                catch
+                {
+                    rejectionReason = VisualComponentsEngineStopResult
+                        .ProcessStateUnreadable;
+                    return false;
+                }
+
+                string executablePath;
+                try
+                {
+                    executablePath = process.MainModule.FileName;
+                }
+                catch
+                {
+                    rejectionReason =
+                        VisualComponentsEngineStopResult.PathUnreadable;
+                    return false;
+                }
+
+                rejectionReason = VisualComponentsProcessControl
+                    .GetEligibilityRejectionReason(
+                        processName,
+                        executablePath,
+                        sessionId,
                         actualStartTimeUtcTicks,
                         target.SessionId,
                         target.StartTimeUtcTicks,
                         allowedInstallRoots);
+                return string.IsNullOrWhiteSpace(rejectionReason);
+            }
+            catch (InvalidOperationException)
+            {
+                alreadyExited = true;
+                return false;
             }
             catch
             {
+                rejectionReason = VisualComponentsEngineStopResult
+                    .ProcessStateUnreadable;
                 return false;
             }
         }
@@ -796,6 +1127,28 @@ namespace IiqWorksToolbox
                     .Where(item => item != null)
                     .Select(item => item.InstallRoot));
             }
+
+            var productParentRoots = new List<string>();
+            foreach (var programFilesRoot in new[]
+            {
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.ProgramFilesX86),
+            }
+                .Where(root => !string.IsNullOrWhiteSpace(root))
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                productParentRoots.Add(Path.Combine(
+                    programFilesRoot,
+                    "KUKA"));
+                productParentRoots.Add(Path.Combine(
+                    programFilesRoot,
+                    "Visual Components"));
+            }
+            roots.AddRange(VisualComponentsProcessControl
+                .FindOfficialVisualComponentsInstallRoots(
+                    productParentRoots));
 
             return roots
                 .Where(root => !string.IsNullOrWhiteSpace(root))

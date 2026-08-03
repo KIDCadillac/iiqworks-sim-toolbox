@@ -940,6 +940,7 @@ namespace IiqWorksToolbox
         internal string Identifier { get; set; }
         internal string VersionRange { get; set; }
         internal bool? IsSupported { get; set; }
+        internal bool? IgnoreDependencyInSimOptionManagement { get; set; }
 
         internal bool IsApplication
         {
