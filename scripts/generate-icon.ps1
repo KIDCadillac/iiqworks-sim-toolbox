@@ -96,8 +96,17 @@ function New-IconPngBytes {
         $graphics.FillPath($backgroundBrush, $backgroundPath)
 
         $center = [float]($renderSize / 2.0)
-        $outerRadius = [float]($renderSize * 0.36)
-        $rootRadius = [float]($renderSize * 0.265)
+        $smallFrame = $Size -le 24
+        $outerRadius = if ($smallFrame) {
+            [float]($renderSize * 0.31)
+        } else {
+            [float]($renderSize * 0.36)
+        }
+        $rootRadius = if ($smallFrame) {
+            [float]($renderSize * 0.22)
+        } else {
+            [float]($renderSize * 0.265)
+        }
         $pointList = New-Object `
             'System.Collections.Generic.List[System.Drawing.PointF]'
 
@@ -125,7 +134,11 @@ function New-IconPngBytes {
         $gearBrush = New-Object System.Drawing.SolidBrush($white)
         $graphics.FillPolygon($gearBrush, $pointList.ToArray())
 
-        $holeRadius = [float]($renderSize * 0.105)
+        $holeRadius = if ($smallFrame) {
+            [float]($renderSize * 0.06)
+        } else {
+            [float]($renderSize * 0.105)
+        }
         $holeBrush = New-Object System.Drawing.SolidBrush($orange)
         $graphics.FillEllipse(
             $holeBrush,

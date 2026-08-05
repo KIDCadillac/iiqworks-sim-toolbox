@@ -33,15 +33,12 @@ namespace IiqWorksToolbox
         private static readonly Color MutedColor = Color.FromArgb(143, 158, 174);
         private static readonly Color AccentColor = Color.FromArgb(234, 105, 34);
         private static readonly Color ActiveColor = Color.FromArgb(70, 45, 31);
-        private static readonly Color ChildActiveColor =
-            Color.FromArgb(49, 39, 34);
         private static readonly Color SuccessColor = Color.FromArgb(48, 185, 139);
         private static readonly Color WarningColor = Color.FromArgb(245, 190, 67);
 
         private readonly Dictionary<string, Button> routeButtons =
             new Dictionary<string, Button>(StringComparer.OrdinalIgnoreCase);
-        private readonly Button localRepositoryButton;
-        private readonly Button onlineRepositoryButton;
+        private readonly Panel contextCard;
         private readonly Label profileValue;
         private readonly Label simValue;
         private readonly Label resourceValue;
@@ -61,6 +58,27 @@ namespace IiqWorksToolbox
             get { return activeRepositorySource; }
         }
 
+        internal bool ContextCardLayoutStableForProbe
+        {
+            get
+            {
+                if (contextCard == null || !contextCard.Visible)
+                {
+                    return true;
+                }
+
+                return profileValue.Width > 72 &&
+                    profileValue.Height >= profileValue.Font.Height &&
+                    simValue.Width > 48 &&
+                    simValue.Height >= simValue.Font.Height &&
+                    resourceValue.Width > 48 &&
+                    resourceValue.Height >= resourceValue.Font.Height &&
+                    workspaceStateValue.Width >= 40 &&
+                    workspaceStateValue.Height >=
+                        workspaceStateValue.Font.Height;
+            }
+        }
+
         internal ToolboxNavigationRail()
         {
             Dock = DockStyle.Fill;
@@ -73,7 +91,7 @@ namespace IiqWorksToolbox
                 Dock = DockStyle.Fill,
                 BackColor = Color.Transparent,
                 ColumnCount = 1,
-                RowCount = 11,
+                RowCount = 9,
                 Margin = new Padding(0),
                 Padding = new Padding(0),
             };
@@ -83,12 +101,10 @@ namespace IiqWorksToolbox
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 132F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 116F));
             Controls.Add(layout);
 
             var brand = new Panel
@@ -105,18 +121,32 @@ namespace IiqWorksToolbox
                 Size = new Size(4, 48),
             };
             brand.Controls.Add(brandAccent);
-            brand.Controls.Add(NewLabel(
+            var brandTitle = NewLabel(
                 "KUKA 工程资源",
-                13F,
+                11.5F,
                 FontStyle.Bold,
                 TextColor,
-                new Point(14, 3)));
-            brand.Controls.Add(NewLabel(
-                "iiQWorks.Sim Toolbox · V2",
-                7.8F,
+                new Point(14, 3));
+            brandTitle.AutoSize = false;
+            brandTitle.AutoEllipsis = true;
+            brandTitle.Size = new Size(174, 27);
+            brandTitle.Anchor = AnchorStyles.Top |
+                AnchorStyles.Left |
+                AnchorStyles.Right;
+            brand.Controls.Add(brandTitle);
+            var brandSubtitle = NewLabel(
+                "iiQWorks.Sim · V2",
+                7.5F,
                 FontStyle.Regular,
                 MutedColor,
-                new Point(15, 34)));
+                new Point(15, 32));
+            brandSubtitle.AutoSize = false;
+            brandSubtitle.AutoEllipsis = true;
+            brandSubtitle.Size = new Size(173, 18);
+            brandSubtitle.Anchor = AnchorStyles.Top |
+                AnchorStyles.Left |
+                AnchorStyles.Right;
+            brand.Controls.Add(brandSubtitle);
 
             var sectionLabel = NewLabel(
                 "工作区",
@@ -131,96 +161,142 @@ namespace IiqWorksToolbox
 
             AddRouteButton(layout, AppRoute.ConfigurationSwitch, 2);
             AddRouteButton(layout, AppRoute.Configuration, 3);
-            AddRouteButton(layout, AppRoute.Repository, 4);
+            AddRouteButton(layout, AppRoute.Diagnostics, 4);
+            AddRouteButton(layout, AppRoute.Licensing, 5);
+            AddRouteButton(layout, AppRoute.Settings, 6);
 
-            var repositorySources = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.Transparent,
-                ColumnCount = 1,
-                RowCount = 2,
-                Margin = new Padding(14, 0, 0, 4),
-                Padding = new Padding(0),
-            };
-            repositorySources.ColumnStyles.Add(
-                new ColumnStyle(SizeType.Percent, 100F));
-            repositorySources.RowStyles.Add(
-                new RowStyle(SizeType.Percent, 50F));
-            repositorySources.RowStyles.Add(
-                new RowStyle(SizeType.Percent, 50F));
-            localRepositoryButton = CreateSourceButton("本地资源");
-            localRepositoryButton.Click += delegate
-            {
-                RaiseRouteRequested(
-                    AppRoute.Repository,
-                    RepositorySource.Local);
-            };
-            repositorySources.Controls.Add(localRepositoryButton, 0, 0);
-            onlineRepositoryButton = CreateSourceButton("在线资源");
-            onlineRepositoryButton.Click += delegate
-            {
-                RaiseRouteRequested(
-                    AppRoute.Repository,
-                    RepositorySource.Online);
-            };
-            repositorySources.Controls.Add(onlineRepositoryButton, 0, 1);
-            layout.Controls.Add(repositorySources, 0, 5);
-
-            AddRouteButton(layout, AppRoute.Diagnostics, 6);
-            AddRouteButton(layout, AppRoute.Licensing, 7);
-            AddRouteButton(layout, AppRoute.Settings, 8);
-
-            var contextCard = new Panel
+            contextCard = new Panel
             {
                 Dock = DockStyle.Fill,
                 BackColor = SurfaceColor,
                 Margin = new Padding(0, 8, 0, 0),
-                Padding = new Padding(12),
+                Padding = new Padding(12, 9, 12, 9),
+                AccessibleName = "当前配置摘要",
             };
-            layout.Controls.Add(contextCard, 0, 10);
+            layout.Controls.Add(contextCard, 0, 8);
+            contextCard.Paint += delegate(object sender, PaintEventArgs args)
+            {
+                using (var border = new Pen(Color.FromArgb(39, 50, 63)))
+                using (var accent = new SolidBrush(AccentColor))
+                {
+                    args.Graphics.DrawRectangle(
+                        border,
+                        0,
+                        0,
+                        Math.Max(0, contextCard.ClientSize.Width - 1),
+                        Math.Max(0, contextCard.ClientSize.Height - 1));
+                    args.Graphics.FillRectangle(
+                        accent,
+                        0,
+                        0,
+                        3,
+                        contextCard.ClientSize.Height);
+                }
+            };
+
+            var contextLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 4,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+            };
+            contextLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            contextLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 24F));
+            contextLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 26F));
+            contextLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 20F));
+            contextLayout.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            contextCard.Controls.Add(contextLayout);
+
+            var contextHeader = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+            };
+            contextHeader.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            contextHeader.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 52F));
+            contextLayout.Controls.Add(contextHeader, 0, 0);
+
             var contextTitle = NewLabel(
-                "当前工作区",
+                "当前配置",
                 8F,
                 FontStyle.Bold,
                 MutedColor,
-                new Point(12, 7));
-            contextCard.Controls.Add(contextTitle);
-            profileValue = NewLabel(
-                "配置读取中",
-                9.5F,
-                FontStyle.Bold,
-                TextColor,
-                new Point(12, 26));
-            profileValue.AutoEllipsis = true;
-            profileValue.Size = new Size(168, 22);
-            contextCard.Controls.Add(profileValue);
-            simValue = NewLabel(
-                "Sim 读取中",
-                8F,
-                FontStyle.Regular,
+                Point.Empty);
+            contextTitle.AutoSize = false;
+            contextTitle.Dock = DockStyle.Fill;
+            contextTitle.Image = ToolboxTheme.CreateLineIcon(
+                ToolboxIconKind.Folder,
                 MutedColor,
-                new Point(12, 49));
-            simValue.AutoEllipsis = true;
-            simValue.Size = new Size(168, 20);
-            contextCard.Controls.Add(simValue);
-            resourceValue = NewLabel(
-                "资源读取中",
-                8F,
-                FontStyle.Regular,
-                MutedColor,
-                new Point(12, 70));
-            resourceValue.AutoEllipsis = true;
-            resourceValue.Size = new Size(168, 20);
-            contextCard.Controls.Add(resourceValue);
+                16);
+            contextTitle.ImageAlign = ContentAlignment.MiddleLeft;
+            contextTitle.TextAlign = ContentAlignment.MiddleLeft;
+            contextTitle.Padding = new Padding(22, 0, 0, 0);
+            contextHeader.Controls.Add(contextTitle, 0, 0);
+
             workspaceStateValue = NewLabel(
-                "正在检查状态",
-                8F,
+                "检查中",
+                7.5F,
                 FontStyle.Bold,
                 WarningColor,
-                new Point(12, 94));
+                Point.Empty);
+            workspaceStateValue.AutoSize = false;
             workspaceStateValue.AutoEllipsis = true;
-            workspaceStateValue.Size = new Size(168, 20);
-            contextCard.Controls.Add(workspaceStateValue);
+            workspaceStateValue.Dock = DockStyle.Fill;
+            workspaceStateValue.TextAlign = ContentAlignment.MiddleRight;
+            contextHeader.Controls.Add(workspaceStateValue, 1, 0);
+
+            profileValue = NewLabel(
+                "配置读取中",
+                9.2F,
+                FontStyle.Bold,
+                TextColor,
+                Point.Empty);
+            profileValue.AutoSize = false;
+            profileValue.AutoEllipsis = true;
+            profileValue.Dock = DockStyle.Fill;
+            profileValue.TextAlign = ContentAlignment.MiddleLeft;
+            profileValue.Padding = new Padding(1, 0, 0, 0);
+            contextLayout.Controls.Add(profileValue, 0, 1);
+
+            simValue = NewLabel(
+                "Sim 读取中",
+                7.8F,
+                FontStyle.Regular,
+                MutedColor,
+                Point.Empty);
+            simValue.AutoSize = false;
+            simValue.AutoEllipsis = true;
+            simValue.Dock = DockStyle.Fill;
+            simValue.TextAlign = ContentAlignment.MiddleLeft;
+            simValue.Padding = new Padding(1, 0, 0, 0);
+            contextLayout.Controls.Add(simValue, 0, 2);
+
+            resourceValue = NewLabel(
+                "资源读取中",
+                7.8F,
+                FontStyle.Regular,
+                MutedColor,
+                Point.Empty);
+            resourceValue.AutoSize = false;
+            resourceValue.AutoEllipsis = true;
+            resourceValue.Dock = DockStyle.Fill;
+            resourceValue.TextAlign = ContentAlignment.MiddleLeft;
+            resourceValue.Padding = new Padding(1, 0, 0, 0);
+            contextLayout.Controls.Add(resourceValue, 0, 3);
 
             SetActiveRoute(
                 AppRoute.ConfigurationSwitch,
@@ -231,13 +307,11 @@ namespace IiqWorksToolbox
                 var compact = ClientSize.Height < 540;
                 layout.RowStyles[0].Height = compact ? 58F : 68F;
                 layout.RowStyles[1].Height = compact ? 22F : 24F;
-                for (var row = 2; row <= 8; row++)
+                for (var row = 2; row <= 6; row++)
                 {
-                    layout.RowStyles[row].Height = row == 5
-                        ? (compact ? 52F : 58F)
-                        : (compact ? 36F : 40F);
+                    layout.RowStyles[row].Height = compact ? 36F : 40F;
                 }
-                layout.RowStyles[10].Height = compact ? 0F : 132F;
+                layout.RowStyles[8].Height = compact ? 0F : 116F;
                 contextCard.Visible = !compact;
             };
             Resize += delegate { updateResponsiveLayout(); };
@@ -268,17 +342,6 @@ namespace IiqWorksToolbox
                 pair.Value.ForeColor = selected ? TextColor : MutedColor;
             }
 
-            var repositoryActive = object.ReferenceEquals(
-                route,
-                AppRoute.Repository);
-            StyleSourceButton(
-                localRepositoryButton,
-                repositoryActive &&
-                    repositorySource == RepositorySource.Local);
-            StyleSourceButton(
-                onlineRepositoryButton,
-                repositoryActive &&
-                    repositorySource == RepositorySource.Online);
         }
 
         internal bool PerformRouteClickForPreview(
@@ -293,10 +356,7 @@ namespace IiqWorksToolbox
 
             if (object.ReferenceEquals(route, AppRoute.Repository))
             {
-                (repositorySource == RepositorySource.Online
-                    ? onlineRepositoryButton
-                    : localRepositoryButton).PerformClick();
-                return true;
+                return false;
             }
 
             Button button;
@@ -323,16 +383,16 @@ namespace IiqWorksToolbox
                     ? "版本未知"
                     : context.SimVersionDisplay);
             resourceValue.Text = string.Format(
-                "当前 {0} 个资源 · 仓库 {1} 个",
+                "{0} 已配 · {1} 本地",
                 context.ActiveProfileResourceCount,
                 context.RepositoryPackageCount);
             workspaceStateValue.Text = context.HasError
-                ? "工作区状态异常"
+                ? "异常"
                 : context.HasBlockingProcesses
-                    ? "资源写入已锁定"
+                    ? "锁定"
                     : context.SimInstalled
-                        ? "工作区可用"
-                        : "Sim 尚未安装";
+                        ? "可用"
+                        : "未安装";
             workspaceStateValue.ForeColor =
                 !context.HasError &&
                 !context.HasBlockingProcesses &&
@@ -386,7 +446,7 @@ namespace IiqWorksToolbox
                 ForeColor = MutedColor,
                 Font = new Font(
                     "Microsoft YaHei UI",
-                    9F,
+                    8.5F,
                     FontStyle.Bold),
                 Cursor = Cursors.Hand,
                 TabStop = true,
@@ -396,37 +456,6 @@ namespace IiqWorksToolbox
                 Color.FromArgb(42, 35, 31);
             button.FlatAppearance.MouseDownBackColor = ActiveColor;
             return button;
-        }
-
-        private static Button CreateSourceButton(string text)
-        {
-            var button = new Button
-            {
-                Dock = DockStyle.Fill,
-                Text = text,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(13, 0, 4, 0),
-                Margin = new Padding(0),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = RailColor,
-                ForeColor = MutedColor,
-                Font = new Font(
-                    "Microsoft YaHei UI",
-                    8F,
-                    FontStyle.Regular),
-                Cursor = Cursors.Hand,
-                TabStop = true,
-            };
-            button.FlatAppearance.BorderSize = 0;
-            button.FlatAppearance.MouseOverBackColor =
-                Color.FromArgb(38, 32, 29);
-            return button;
-        }
-
-        private static void StyleSourceButton(Button button, bool selected)
-        {
-            button.BackColor = selected ? ChildActiveColor : RailColor;
-            button.ForeColor = selected ? AccentColor : MutedColor;
         }
 
         private static Label NewLabel(

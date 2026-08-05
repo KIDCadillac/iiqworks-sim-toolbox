@@ -1998,7 +1998,6 @@ $message = $resultType.GetProperty(
             [
                 "configuration-switch",
                 "configuration",
-                "repository",
                 "diagnostics",
                 "licensing",
                 "settings",
@@ -2008,9 +2007,17 @@ $message = $resultType.GetProperty(
             "routesUnique",
             "routeLookupCaseInsensitive",
             "shellConfigured",
+            "windowChromeConfigured",
+            "windowChromeHitTestsStable",
+            "windowManualResizeBoundsStable",
+            "headerLayoutStable",
+            "navigationContextLayoutStable",
+            "deviceManagerLayoutStable",
+            "deviceReportActionsVisible",
+            "pathSettingsLayoutStable",
             "configurationSwitchStartupPage",
-            "onlineClickAccepted",
-            "onlinePageHosted",
+            "repositoryNavigationRemoved",
+            "batchManagerUnderConfiguration",
             "configurationSwitchClickAccepted",
             "configurationSwitchPageHosted",
             "configurationSwitchPackagesReadOnly",
@@ -2055,6 +2062,32 @@ $message = $resultType.GetProperty(
             "dropTargetsConfigured",
             "trashBetweenPanes",
             "sourceButtonsEqual",
+            "sourceButtonsLabeled",
+            "sourceButtonsCompact",
+            "sourceButtonGeometryStable",
+            "sourceButtonWidthScanStable",
+            "iconGuidance",
+            "onlineQueueButtonAdjacent",
+            "systemIconLibrary",
+            "onlineAllTypesAvailable",
+            "typeFiltersBilingual",
+            "resourceDetailsAndVersionsVisible",
+            "onlineDirectInstallReady",
+            "onlineDirectInstallPreview",
+            "onlineMultiSelectDownload",
+            "onlineMultiSelectQueue",
+            "onlineNonKopFilesRemainNonKop",
+            "onlineNonKopPreviewDownload",
+            "onlineKopPreviewDownload",
+            "localAllTypesAvailable",
+            "localOnlyKopInstallable",
+            "localVersionSelection",
+            "localFolderGuidance",
+            "localNonKopRejected",
+            "offlineLocalCatalogAllTypes",
+            "offlineLocalCatalogVersioned",
+            "offlineLocalCatalogKopOnlyInstallable",
+            "offlineLocalCatalogDescriptions",
             "dragThresholdConfigured",
             "trashAcceptsBoundPackage",
             "trashRejectsCatalogResource",
@@ -2069,7 +2102,7 @@ $message = $resultType.GetProperty(
             "identityWhitespaceDistinct",
             "simVersionLockedDuringOperation",
             "minimumWindowLayoutStable",
-            "legacyRepositoryRouteStable",
+            "repositoryNavigationRemoved",
             "configurationSwitchRouteStable",
             "legacyConfigurationRouteStable",
             "success",
@@ -2083,8 +2116,9 @@ $message = $resultType.GetProperty(
             payload,
         )
         self.assertEqual(payload["defaultSource"], "local")
-        self.assertEqual(payload["localResourceCount"], 3)
+        self.assertEqual(payload["localResourceCount"], 12)
         self.assertEqual(payload["localReadyCode"], "local-ready")
+        self.assertEqual(payload["onlineReadyCode"], "online-ready")
         self.assertEqual(payload["onlineOnlyCode"], "online-only")
         self.assertEqual(payload["alreadyBoundCode"], "already-bound")
         self.assertEqual(payload["staleCode"], "stale")
@@ -2097,6 +2131,13 @@ $message = $resultType.GetProperty(
         self.assertEqual(payload["contextSwitchStaleCode"], "stale")
         self.assertEqual(payload["networkCallCount"], 0)
         self.assertEqual(payload["mutationCallCount"], 0)
+        self.assertGreater(payload["sourceButtonWidth"], 0)
+        self.assertGreater(payload["sourceButtonHeight"], 0)
+        self.assertGreaterEqual(
+            payload["sourceButtonWidth"],
+            payload["sourceButtonHeight"] * 2,
+        )
+        self.assertGreater(payload["sourceButtonGap"], 0)
 
     def test_v2_ui_is_per_monitor_dpi_themed_and_renders_offscreen(
         self,
@@ -2118,6 +2159,24 @@ $message = $resultType.GetProperty(
             encoding="utf-8"
         )
         self.assertIn('<None Include="App.config"', project)
+        main_form = (source_root / "MainForm.cs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("ClientSize = new Size(1500, 960);", main_form)
+        icon_loader = main_form.split(
+            "private static Icon LoadApplicationIcon()",
+            1,
+        )[1].split(
+            "private static Icon CreateToolboxIcon()",
+            1,
+        )[0]
+        self.assertIn("return CreateToolboxIcon();", icon_loader)
+        self.assertNotIn("ExtractAssociatedIcon", icon_loader)
+        icon_generator = (
+            REPO_ROOT / "scripts" / "generate-icon.ps1"
+        ).read_text(encoding="utf-8")
+        self.assertIn("$graphics.FillPolygon($gearBrush", icon_generator)
+        self.assertIn("$smallFrame = $Size -le 24", icon_generator)
 
         form_types: set[str] = set()
         native_message_boxes: list[str] = []
@@ -2174,6 +2233,16 @@ $message = $resultType.GetProperty(
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(screenshot.is_file())
                 self.assertGreater(screenshot.stat().st_size, 1000)
+                if file_name == "workbench-local-dpi.png":
+                    png = screenshot.read_bytes()
+                    self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+                    self.assertEqual(
+                        (
+                            int.from_bytes(png[16:20], "big"),
+                            int.from_bytes(png[20:24], "big"),
+                        ),
+                        (1500, 960),
+                    )
 
     def test_dpi_compatibility_is_enabled_before_winforms_startup(
         self,
@@ -2214,6 +2283,48 @@ $message = $resultType.GetProperty(
         self.assertTrue(payload["safeFallback"], payload)
         self.assertEqual(payload["context"], "PerMonitorV2")
         self.assertIsInstance(payload["enabled"], bool)
+
+    def test_gui_launch_is_single_instance_and_redirects_to_primary(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        coordinator = (source_root / "SingleInstanceCoordinator.cs").read_text(
+            encoding="utf-8"
+        )
+        program = (source_root / "Program.cs").read_text(encoding="utf-8")
+        project = (source_root / "IiqWorksToolbox.csproj").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('Compile Include="SingleInstanceCoordinator.cs"', project)
+        self.assertIn("SingleInstanceCoordinator.Acquire()", program)
+        self.assertIn("singleInstance.RedirectToPrimary()", program)
+        self.assertIn("singleInstance.Attach(form)", program)
+        self.assertIn('!options.ContainsKey("screenshot")', program)
+        self.assertIn('"redirect-secondary-launch"', program)
+        self.assertIn('@"Local\\KIDCadillac.IiqWorksToolbox.V2.Mutex.', coordinator)
+        self.assertIn('@"Local\\KIDCadillac.IiqWorksToolbox.V2.Activate.', coordinator)
+        self.assertIn("EventResetMode.AutoReset", coordinator)
+        self.assertIn("AllowSetForegroundWindow", coordinator)
+        self.assertIn("ShowWindowRestore", coordinator)
+        self.assertIn("SetForegroundWindow", coordinator)
+        self.assertIn("form.BeginInvoke", coordinator)
+
+        result = self._run("--self-test-single-instance", timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        for field in (
+            "primaryOwned",
+            "childCompleted",
+            "secondaryDetected",
+            "secondaryRedirected",
+            "activationReceived",
+            "replacementOwned",
+            "commandProbeBypassedGuiGate",
+            "success",
+        ):
+            self.assertTrue(payload[field], payload)
+        self.assertEqual(payload["childExitCode"], 0)
+        self.assertEqual(payload["activationCount"], 1)
 
     def test_kop_install_planner_is_deterministic_and_fail_safe(self) -> None:
         result = self._run(
@@ -2300,6 +2411,59 @@ $message = $resultType.GetProperty(
         self.assertIn("KopInstallPlanner.Build", service)
         self.assertIn("InstallingPackages", planning)
         self.assertIn("IsIndeterminate", planning)
+        self.assertIn("onlineGrid.MouseDown += ArmOnlineDrag;", panel)
+        self.assertIn("grid.MultiSelect = true;", panel)
+        self.assertIn('"全部类型 / All"', panel)
+        self.assertIn('"版本 / Version"', panel)
+        self.assertIn('"简介 / Description\\r\\n"', panel)
+
+        online_bind_body = panel.split(
+            "private async Task BindOnlineByTokenAsync(",
+            1,
+        )[1].split(
+            "private CockpitCatalogItem FindOnlineItem(",
+            1,
+        )[0]
+        for required_call in (
+            "ResolveOnlineDownloadSelectionAsync(",
+            "DownloadCockpitPackages(",
+            "ImportKopToRepository(",
+            "PlanRepositoryPackageInstall(",
+            "BindRepositoryPackageToProfile(",
+        ):
+            self.assertIn(required_call, online_bind_body)
+
+    def test_v2_workbench_adds_exact_online_selection_to_shared_queue(
+        self,
+    ) -> None:
+        source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
+        panel = (source_root / "ConfigurationWorkbenchPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        online_panel = (source_root / "OnlineRepositoryPanel.cs").read_text(
+            encoding="utf-8"
+        )
+        main_form = (source_root / "MainForm.cs").read_text(encoding="utf-8")
+
+        self.assertIn('"添加到下载队列"', panel)
+        self.assertIn(
+            "onlineQueueButton.Click += delegate",
+            panel,
+        )
+        queue_body = panel.split(
+            "private int QueueSelectedOnlineDownloads()",
+            1,
+        )[1].split(
+            "private async Task DownloadSelectedOnlineAsync()",
+            1,
+        )[0]
+        self.assertIn("SelectedOnlineItems()", queue_body)
+        self.assertIn("SelectedOnlineVersion(item)", queue_body)
+        self.assertIn("enqueueOnlineDownloads(selections)", queue_body)
+        self.assertNotIn("DownloadCockpitPackages(", queue_body)
+        self.assertIn("internal int EnqueueSelections(", online_panel)
+        self.assertIn("StringComparer.OrdinalIgnoreCase", online_panel)
+        self.assertIn("QueueWorkbenchOnlineDownloads", main_form)
 
     def test_v2_workbench_repository_error_keeps_last_known_good_snapshot(
         self,
@@ -2340,7 +2504,7 @@ $message = $resultType.GetProperty(
             "repositoryRefreshed &&\n                !repositoryRefreshSucceeded",
             refresh_body,
         )
-        self.assertIn("localRepositoryRecords.Count", refresh_body)
+        self.assertIn("localCatalogRecords.Count", refresh_body)
 
     def test_v2_workbench_import_uses_embedded_kop_identity(self) -> None:
         workflow = (
@@ -2755,7 +2919,15 @@ $message = $resultType.GetProperty(
         )
         for page in expected_pages:
             self.assertIn(f"private readonly TabPage {page};", source)
+        visible_pages = tuple(
+            page for page in expected_pages if page != "repositoryTab"
+        )
+        for page in visible_pages:
             self.assertIn(f"rightTabs.TabPages.Add({page});", source)
+        self.assertNotIn(
+            "rightTabs.TabPages.Add(repositoryTab);",
+            source,
+        )
 
         expected_hosts = {
             "profileTab": "configurationWorkbenchPanel",
@@ -2788,14 +2960,13 @@ $message = $resultType.GetProperty(
         for route_name in (
             "Configuration",
             "ConfigurationSwitch",
-            "Repository",
             "Diagnostics",
             "Licensing",
             "Settings",
         ):
             self.assertIn(f"AppRoute.{route_name}", synchronize)
         self.assertIn("rightTabs.SelectedTab = profileTab", navigate)
-        for page in expected_pages[1:]:
+        for page in visible_pages[1:]:
             self.assertIn(page, synchronize)
 
         for legacy_entry in (
@@ -2877,7 +3048,20 @@ $message = $resultType.GetProperty(
         )
         self.assertIn("installPackageButton.Visible = false;", source)
         self.assertIn("removePackageButton.Visible = false;", source)
-        self.assertIn('CreateButton("编辑配置内容", true)', source)
+        self.assertIn(
+            "ToolboxIconKind.Activate",
+            source,
+        )
+        self.assertIn(
+            "ToolboxTheme.ApplyCompactIconButton(\n"
+            "                editProfileContentsButton,",
+            source,
+        )
+        self.assertIn(
+            'Name = "Action",\n'
+            "                HeaderText = string.Empty,",
+            source,
+        )
         self.assertIn(
             "configurationWorkbenchPanel.SelectProfile(",
             source,
@@ -3993,6 +4177,8 @@ $message = $resultType.GetProperty(
         self.assertIn('"-showreportscommand"', service)
         self.assertIn('"-createreportcommand"', service)
         self.assertIn('"-downloadreportscommand"', service)
+        self.assertIn('"-target_instances"', service)
+        self.assertNotIn('"-instance_identifiers"', service)
         self.assertIn('"-users"', service)
         self.assertIn("QueryInstanceUsersAsync", service)
         self.assertIn("BuildUserQueryArguments", service)
@@ -4397,6 +4583,288 @@ internal static class DeviceAuthHarness
             self.assertTrue(output.is_file())
         return fake_exe, harness_exe
 
+    def _compile_device_report_transport_fixtures(
+        self,
+    ) -> tuple[Path, Path]:
+        compiler_candidates = [
+            Path(os.environ.get("WINDIR", r"C:\Windows"))
+            / "Microsoft.NET"
+            / "Framework64"
+            / "v4.0.30319"
+            / "csc.exe",
+            Path(
+                r"C:\Program Files\Microsoft Visual Studio\2022"
+                r"\Community\MSBuild\Current\Bin\Roslyn\csc.exe"
+            ),
+        ]
+        compiler = next(
+            (candidate for candidate in compiler_candidates if candidate.is_file()),
+            None,
+        )
+        if compiler is None:
+            self.skipTest("C# compiler is unavailable for report transport test")
+
+        fixture_root = self.temp_dir / "device-report-transport"
+        fixture_root.mkdir(parents=True)
+        fake_source = fixture_root / "FakeKdmc.cs"
+        fake_exe = fixture_root / "kdmc.exe"
+        fake_source.write_text(
+            r'''
+using System;
+using System.IO;
+
+internal static class FakeKdmc
+{
+    private static bool Has(string[] args, string expected)
+    {
+        foreach (var value in args)
+        {
+            if (string.Equals(value, expected, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasBareReportOption(string[] args)
+    {
+        var names = new[]
+        {
+            "-storageid",
+            "-target_instances",
+            "-instance_identifiers",
+            "-with_perf_logs",
+            "-with_dumps",
+            "-reports",
+            "-download",
+            "-address",
+            "-username",
+            "-password",
+            "-timeout",
+        };
+        foreach (var name in names)
+        {
+            if (Has(args, name))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int Main(string[] args)
+    {
+        var isShow = Has(args, "-showreportscommand");
+        var isCreate = Has(args, "-createreportcommand");
+        var isDownload = Has(args, "-downloadreportscommand");
+        var operation = isShow ? "show" :
+            isCreate ? "create" :
+            isDownload ? "download" : "unknown";
+        File.AppendAllText(
+            Environment.GetEnvironmentVariable("FAKE_KDMC_CAPTURE"),
+            operation + "\n");
+
+        var secret = Environment.GetEnvironmentVariable(
+            "FAKE_KDMC_SECRET") ?? string.Empty;
+        var destination = Environment.GetEnvironmentVariable(
+            "FAKE_KDMC_DESTINATION") ?? string.Empty;
+        var reports = Environment.GetEnvironmentVariable(
+            "FAKE_KDMC_REPORTS") ?? string.Empty;
+        var common = Has(args, "-reporting") &&
+            Has(args, "-address=*") &&
+            Has(args, "-username=fixture-user") &&
+            Has(args, "-password=" + secret) &&
+            !HasBareReportOption(args);
+        var valid = false;
+        if (isShow)
+        {
+            valid = args.Length == 6 && common &&
+                Has(args, "-timeout=45");
+        }
+        else if (isCreate)
+        {
+            valid = args.Length == 11 && common &&
+                Has(args, "-storageid=KUKA-DATA") &&
+                Has(
+                    args,
+                    "-target_instances=" +
+                    "SYNTHETIC-INSTANCE;SECOND-INSTANCE") &&
+                Has(args, "-with_perf_logs=true") &&
+                Has(args, "-with_dumps=true") &&
+                Has(args, "-download=" + destination) &&
+                Has(args, "-timeout=600");
+        }
+        else if (isDownload)
+        {
+            valid = args.Length == 8 && common &&
+                Has(args, "-reports=" + reports) &&
+                Has(args, "-download=" + destination) &&
+                Has(args, "-timeout=300");
+        }
+
+        if (!valid)
+        {
+            Console.Error.WriteLine("report argument transport mismatch");
+            return 7;
+        }
+        Console.WriteLine(operation + " ok");
+        return 0;
+    }
+}
+'''.strip(),
+            encoding="utf-8",
+        )
+
+        harness_source = fixture_root / "DeviceReportHarness.cs"
+        harness_exe = fixture_root / "DeviceReportHarness.exe"
+        harness_source.write_text(
+            r'''
+using System;
+using System.Reflection;
+using System.Threading.Tasks;
+
+internal static class DeviceReportHarness
+{
+    private const BindingFlags InstanceFlags =
+        BindingFlags.Instance | BindingFlags.NonPublic;
+
+    private static void Set(object target, string name, object value)
+    {
+        target.GetType().GetProperty(name, InstanceFlags)
+            .SetValue(target, value, null);
+    }
+
+    private static object Get(object target, string name)
+    {
+        return target.GetType().GetProperty(name, InstanceFlags)
+            .GetValue(target, null);
+    }
+
+    private static object Invoke(
+        object service,
+        string name,
+        Type argumentType,
+        object argument)
+    {
+        var method = service.GetType().GetMethod(
+            name,
+            InstanceFlags,
+            null,
+            new Type[] { argumentType },
+            null);
+        var task = (Task)method.Invoke(service, new object[] { argument });
+        task.GetAwaiter().GetResult();
+        return task.GetType().GetProperty("Result")
+            .GetValue(task, null);
+    }
+
+    private static int Main(string[] args)
+    {
+        Environment.SetEnvironmentVariable(
+            "IIQWORKS_TOOLBOX_KDMC_PATH", args[1]);
+        var assembly = Assembly.LoadFrom(args[0]);
+        var serviceType = assembly.GetType(
+            "IiqWorksToolbox.DeviceManagerService", true);
+        var connectionType = assembly.GetType(
+            "IiqWorksToolbox.DeviceManagerConnection", true);
+        var requestType = assembly.GetType(
+            "IiqWorksToolbox.DeviceManagerReportRequest", true);
+        var service = Activator.CreateInstance(serviceType, true);
+        var connection = Activator.CreateInstance(connectionType, true);
+        Set(connection, "Address", "*");
+        Set(connection, "Username", "fixture-user");
+        Set(
+            connection,
+            "Password",
+            Environment.GetEnvironmentVariable("FAKE_KDMC_SECRET"));
+
+        var request = Activator.CreateInstance(requestType, true);
+        Set(request, "Connection", connection);
+        Set(request, "StorageId", "KUKA-DATA");
+        Set(
+            request,
+            "InstanceIdentifiers",
+            "SYNTHETIC-INSTANCE;SECOND-INSTANCE");
+        Set(
+            request,
+            "ReportNames",
+            Environment.GetEnvironmentVariable("FAKE_KDMC_REPORTS"));
+        Set(
+            request,
+            "Destination",
+            Environment.GetEnvironmentVariable("FAKE_KDMC_DESTINATION"));
+        Set(request, "IncludePerformanceLogs", true);
+        Set(request, "IncludeDumps", true);
+
+        var show = Invoke(
+            service,
+            "ShowReportsAsync",
+            connectionType,
+            connection);
+        var create = Invoke(
+            service,
+            "CreateReportAsync",
+            requestType,
+            request);
+        var download = Invoke(
+            service,
+            "DownloadReportsAsync",
+            requestType,
+            request);
+
+        var invalidRequest = Activator.CreateInstance(requestType, true);
+        Set(invalidRequest, "Connection", connection);
+        Set(invalidRequest, "StorageId", "   ");
+        Set(
+            invalidRequest,
+            "InstanceIdentifiers",
+            "SYNTHETIC-INSTANCE;SECOND-INSTANCE");
+        Set(invalidRequest, "Destination", "ignored");
+        var invalid = Invoke(
+            service,
+            "CreateReportAsync",
+            requestType,
+            invalidRequest);
+
+        Console.WriteLine("ShowSuccess=" + Get(show, "Success"));
+        Console.WriteLine("CreateSuccess=" + Get(create, "Success"));
+        Console.WriteLine("DownloadSuccess=" + Get(download, "Success"));
+        Console.WriteLine("BlankStorageSuccess=" + Get(invalid, "Success"));
+        Console.WriteLine("BlankStorageExitCode=" + Get(invalid, "ExitCode"));
+        return 0;
+    }
+}
+'''.strip(),
+            encoding="utf-8",
+        )
+
+        for source, output in (
+            (fake_source, fake_exe),
+            (harness_source, harness_exe),
+        ):
+            compiled = subprocess.run(
+                [
+                    str(compiler),
+                    "/nologo",
+                    "/target:exe",
+                    f"/out:{output}",
+                    str(source),
+                ],
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(
+                compiled.returncode,
+                0,
+                compiled.stdout + compiled.stderr,
+            )
+            self.assertTrue(output.is_file())
+        return fake_exe, harness_exe
+
     def _assert_local_device_host_fallback(
         self,
         result: subprocess.CompletedProcess[str],
@@ -4707,6 +5175,59 @@ internal static class DeviceAuthHarness
                     if path.is_file()
                 )
                 self.assertNotIn(synthetic_secret, audit_text)
+
+    def test_device_report_process_transport_uses_combined_options(
+        self,
+    ) -> None:
+        fake_kdmc, harness = self._compile_device_report_transport_fixtures()
+        synthetic_secret = ' report "secret with spaces" slash\\ '
+        destination = str(self.temp_dir / "diagnostic output" / "报告")
+        report_names = "Report One.zip;诊断二.zip"
+        capture = self.temp_dir / "kdmc-report.calls"
+        audit_root = self.temp_dir / "report-audit"
+        environment = os.environ.copy()
+        environment["FAKE_KDMC_SECRET"] = synthetic_secret
+        environment["FAKE_KDMC_DESTINATION"] = destination
+        environment["FAKE_KDMC_REPORTS"] = report_names
+        environment["FAKE_KDMC_CAPTURE"] = str(capture)
+        environment["IIQWORKS_TOOLBOX_LOG_ROOT"] = str(audit_root)
+
+        result = subprocess.run(
+            [str(harness), str(self.exe), str(fake_kdmc)],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=15,
+            env=environment,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = dict(
+            line.split("=", 1)
+            for line in result.stdout.splitlines()
+            if "=" in line
+        )
+        self.assertEqual(values["ShowSuccess"].lower(), "true")
+        self.assertEqual(values["CreateSuccess"].lower(), "true")
+        self.assertEqual(values["DownloadSuccess"].lower(), "true")
+        self.assertEqual(values["BlankStorageSuccess"].lower(), "false")
+        self.assertEqual(values["BlankStorageExitCode"], "-1")
+        self.assertEqual(
+            capture.read_text(encoding="utf-8").splitlines(),
+            ["show", "create", "download"],
+        )
+        combined_output = result.stdout + result.stderr
+        self.assertNotIn(synthetic_secret, combined_output)
+        self.assertNotIn(report_names, combined_output)
+        self.assertNotIn(destination, combined_output)
+        audit_text = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in audit_root.rglob("*")
+            if path.is_file()
+        )
+        self.assertNotIn(synthetic_secret, audit_text)
+        self.assertNotIn(report_names, audit_text)
+        self.assertNotIn(destination, audit_text)
 
     def test_device_user_fixture_parses_and_binds_sanitized_users(
         self,
@@ -5044,7 +5565,7 @@ internal static class DeviceAuthHarness
         self.assertIn("new AboutDialog()", main_form)
         self.assertIn('Compile Include="AboutDialog.cs"', project)
 
-    def test_desktop_ui_uses_shared_theme_and_borderless_folder_actions(
+    def test_desktop_ui_uses_shared_theme_and_system_icon_folder_actions(
         self,
     ) -> None:
         source_root = REPO_ROOT / "src" / "IiqWorksToolbox"
@@ -5068,13 +5589,19 @@ internal static class DeviceAuthHarness
         self.assertIn("ToolboxButtonTone.Success", license_panel)
         self.assertIn("PaintModeActionCell", license_panel)
         self.assertIn("HeaderText = string.Empty", main_form)
-        self.assertIn("Width = 52", main_form)
+        self.assertGreaterEqual(main_form.count("Width = 46"), 2)
         self.assertIn(
             'HeaderCell.ToolTipText =\n                "打开配置文件所在目录"',
             main_form,
         )
         self.assertIn("ToolboxTheme.PaintFolderIcon", main_form)
-        self.assertIn("new Pen(color, 1.7F)", theme)
+        self.assertIn(
+            'private const string SystemIconFontName = "Segoe MDL2 Assets"',
+            theme,
+        )
+        self.assertIn("PaintSystemIcon", theme)
+        self.assertIn('"\\uEC50"', theme)
+        self.assertNotIn("new Pen(color, 1.7F)", theme)
         self.assertIn("ToolboxTheme.IconHover", main_form)
         self.assertNotIn("folderFill", main_form)
         self.assertIn('Compile Include="ToolboxTheme.cs"', project)
@@ -5201,7 +5728,12 @@ internal static class DeviceAuthHarness
         self.assertIn('"start-service-and-open-official-login"', source)
         self.assertNotIn("https://my.kuka.com/login", source)
         self.assertNotIn("Kuka.Cockpit.exe", source)
-        self.assertIn('NewButton("启动并登录"', panel)
+        self.assertIn(
+            "loginButton = NewButton(string.Empty, false);",
+            panel,
+        )
+        self.assertIn("ToolboxIconKind.Login", panel)
+        self.assertIn('"启动并登录"', panel)
         self.assertIn("await Task.Run(() =>", panel)
 
     def test_local_kop_writes_require_hidden_cockpit_service_readiness(

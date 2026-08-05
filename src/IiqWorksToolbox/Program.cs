@@ -97,6 +97,15 @@ namespace IiqWorksToolbox
                 }));
                 return dpiCompatibilityAttempted ? 0 : 1;
             }
+            if (options.ContainsKey("single-instance-probe-secondary"))
+            {
+                return RunSingleInstanceSecondaryProbe(
+                    GetOption(options, "single-instance-probe-secondary"));
+            }
+            if (options.ContainsKey("self-test-single-instance"))
+            {
+                return RunSingleInstanceProbe();
+            }
             if (options.ContainsKey("self-test-v2-workbench"))
             {
                 Application.EnableVisualStyles();
@@ -1255,42 +1264,136 @@ namespace IiqWorksToolbox
             {
                 return RunOnlineRefreshProbe(service);
             }
-            using (var form = new MainForm(service))
+
+            SingleInstanceCoordinator singleInstance = null;
+            if (!options.ContainsKey("screenshot"))
             {
-                if (options.ContainsKey("screenshot"))
+                singleInstance = SingleInstanceCoordinator.Acquire();
+                if (!singleInstance.IsPrimary)
                 {
-                    var screenshotPath = Path.GetFullPath(
-                        GetOption(options, "screenshot"));
-                    if (options.ContainsKey("license-notice-dialog"))
+                    var redirected = singleInstance.RedirectToPrimary();
+                    ToolboxAuditLog.Write(
+                        "application",
+                        "redirect-secondary-launch",
+                        redirected,
+                        redirected
+                            ? "已将重复启动请求转交给现有窗口。"
+                            : "检测到现有实例；未创建第二个窗口。");
+                    singleInstance.Dispose();
+                    return 0;
+                }
+            }
+
+            try
+            {
+                using (var form = new MainForm(service))
+                {
+                    if (singleInstance != null)
                     {
-                        using (var dialog =
-                            new LicenseWorkspaceNoticeDialog())
-                        {
-                            CaptureFormOffscreen(dialog, screenshotPath);
-                        }
-                        return 0;
+                        singleInstance.Attach(form);
                     }
-                    if (options.ContainsKey("about-dialog"))
+                    if (options.ContainsKey("screenshot"))
                     {
-                        using (var dialog = new AboutDialog())
+                        var screenshotPath = Path.GetFullPath(
+                            GetOption(options, "screenshot"));
+                        if (options.ContainsKey("license-notice-dialog"))
                         {
-                            CaptureFormOffscreen(dialog, screenshotPath);
+                            using (var dialog =
+                                new LicenseWorkspaceNoticeDialog())
+                            {
+                                CaptureFormOffscreen(dialog, screenshotPath);
+                            }
+                            return 0;
                         }
+                        if (options.ContainsKey("about-dialog"))
+                        {
+                            using (var dialog = new AboutDialog())
+                            {
+                                CaptureFormOffscreen(dialog, screenshotPath);
+                            }
+                            return 0;
+                        }
+
+                        form.LoadStatusForPreview(
+                            options.ContainsKey("repository-page"));
+                        if (options.ContainsKey("repository-page"))
+                        {
+                            form.ShowRepositoryPage();
+                        }
+                        else if (options.ContainsKey("online-page"))
+                        {
+                            form.ShowOnlineRepositoryPage(
+                                options.ContainsKey("preview-online"));
+                        }
+                        else if (options.ContainsKey("license-page"))
+                        {
+                            form.ShowLicensePage(0);
+                        }
+                        else if (options.ContainsKey("license-keys-page"))
+                        {
+                            form.ShowLicensePage(1);
+                        }
+                        else if (options.ContainsKey("license-network-page"))
+                        {
+                            form.ShowLicensePage(2);
+                        }
+                        else if (options.ContainsKey("license-maintenance-page"))
+                        {
+                            form.ShowLicensePage(3);
+                        }
+                        else if (options.ContainsKey("device-manager-page"))
+                        {
+                            form.ShowDeviceManagerPage(0);
+                        }
+                        else if (options.ContainsKey("device-reports-page"))
+                        {
+                            form.ShowDeviceManagerPage(1);
+                        }
+                        else if (options.ContainsKey("device-capabilities-page"))
+                        {
+                            form.ShowDeviceManagerPage(2);
+                        }
+                        else if (options.ContainsKey("paths-page"))
+                        {
+                            form.ShowPathSettingsPage();
+                        }
+                        if (options.ContainsKey("minimum-window"))
+                        {
+                            form.Size = form.MinimumSize;
+                        }
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = new Point(-32000, -32000);
+                        form.ShowInTaskbar = false;
+                        form.Show();
+                        Application.DoEvents();
+                        if (options.ContainsKey("online-type"))
+                        {
+                            form.SelectOnlinePackageTypeForPreview(
+                                GetOption(options, "online-type"));
+                            Application.DoEvents();
+                        }
+                        if (options.ContainsKey("select-profile"))
+                        {
+                            form.SelectProfileForPreview(
+                                GetOption(options, "select-profile"));
+                            Application.DoEvents();
+                        }
+                        form.PerformLayout();
+                        using (var bitmap = new Bitmap(form.Width, form.Height))
+                        {
+                            form.DrawToBitmap(
+                                bitmap,
+                                new Rectangle(0, 0, form.Width, form.Height));
+                            Directory.CreateDirectory(
+                                Path.GetDirectoryName(screenshotPath));
+                            bitmap.Save(screenshotPath);
+                        }
+
+                        form.Hide();
                         return 0;
                     }
 
-                    form.LoadStatusForPreview(
-                        options.ContainsKey("repository-page"));
-                    if (options.ContainsKey("repository-page"))
-                    {
-                        form.ShowRepositoryPage();
-                    }
-                    else if (options.ContainsKey("online-page"))
-                    {
-                        form.ShowOnlineRepositoryPage(
-                            options.ContainsKey("preview-online"));
-                    }
-                    else if (options.ContainsKey("license-page"))
+                    if (options.ContainsKey("license-page"))
                     {
                         form.ShowLicensePage(0);
                     }
@@ -1318,74 +1421,154 @@ namespace IiqWorksToolbox
                     {
                         form.ShowDeviceManagerPage(2);
                     }
-                    else if (options.ContainsKey("paths-page"))
-                    {
-                        form.ShowPathSettingsPage();
-                    }
-                    form.StartPosition = FormStartPosition.Manual;
-                    form.Location = new Point(-32000, -32000);
-                    form.ShowInTaskbar = false;
-                    form.Show();
-                    Application.DoEvents();
-                    if (options.ContainsKey("online-type"))
-                    {
-                        form.SelectOnlinePackageTypeForPreview(
-                            GetOption(options, "online-type"));
-                        Application.DoEvents();
-                    }
-                    if (options.ContainsKey("select-profile"))
-                    {
-                        form.SelectProfileForPreview(
-                            GetOption(options, "select-profile"));
-                        Application.DoEvents();
-                    }
-                    form.PerformLayout();
-                    using (var bitmap = new Bitmap(form.Width, form.Height))
-                    {
-                        form.DrawToBitmap(
-                            bitmap,
-                            new Rectangle(0, 0, form.Width, form.Height));
-                        Directory.CreateDirectory(Path.GetDirectoryName(screenshotPath));
-                        bitmap.Save(screenshotPath);
-                    }
 
-                    form.Hide();
-                    return 0;
+                    Application.Run(form);
                 }
+                return 0;
+            }
+            finally
+            {
+                if (singleInstance != null)
+                {
+                    singleInstance.Dispose();
+                }
+            }
+        }
 
-                if (options.ContainsKey("license-page"))
+        private static int RunSingleInstanceSecondaryProbe(string probeKey)
+        {
+            if (string.IsNullOrWhiteSpace(probeKey))
+            {
+                return 1;
+            }
+            using (var instance =
+                SingleInstanceCoordinator.AcquireForProbe(probeKey))
+            {
+                var secondaryDetected = !instance.IsPrimary;
+                var redirected = secondaryDetected &&
+                    instance.RedirectToPrimary();
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new
                 {
-                    form.ShowLicensePage(0);
-                }
-                else if (options.ContainsKey("license-keys-page"))
+                    secondaryDetected,
+                    redirected,
+                }));
+                return secondaryDetected && redirected ? 0 : 1;
+            }
+        }
+
+        private static int RunSingleInstanceProbe()
+        {
+            var probeKey = Guid.NewGuid().ToString("N");
+            var activationCount = 0;
+            var activationReceived = false;
+            var primaryOwned = false;
+            var childCompleted = false;
+            var childExitCode = -1;
+            var secondaryDetected = false;
+            var secondaryRedirected = false;
+
+            using (var activated = new System.Threading.ManualResetEvent(false))
+            using (var primary =
+                SingleInstanceCoordinator.AcquireForProbe(probeKey))
+            {
+                primaryOwned = primary.IsPrimary;
+                if (primaryOwned)
                 {
-                    form.ShowLicensePage(1);
-                }
-                else if (options.ContainsKey("license-network-page"))
-                {
-                    form.ShowLicensePage(2);
-                }
-                else if (options.ContainsKey("license-maintenance-page"))
-                {
-                    form.ShowLicensePage(3);
-                }
-                else if (options.ContainsKey("device-manager-page"))
-                {
-                    form.ShowDeviceManagerPage(0);
-                }
-                else if (options.ContainsKey("device-reports-page"))
-                {
-                    form.ShowDeviceManagerPage(1);
-                }
-                else if (options.ContainsKey("device-capabilities-page"))
-                {
-                    form.ShowDeviceManagerPage(2);
+                    primary.StartListening(delegate
+                    {
+                        System.Threading.Interlocked.Increment(
+                            ref activationCount);
+                        activated.Set();
+                    });
                 }
 
-                Application.Run(form);
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = Application.ExecutablePath,
+                    Arguments = "--single-instance-probe-secondary " +
+                        probeKey,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                using (var child = Process.Start(startInfo))
+                {
+                    if (child != null)
+                    {
+                        childCompleted = child.WaitForExit(5000);
+                        if (!childCompleted)
+                        {
+                            try
+                            {
+                                child.Kill();
+                            }
+                            catch
+                            {
+                            }
+                            child.WaitForExit(2000);
+                        }
+                        var childOutput = child.StandardOutput.ReadToEnd();
+                        child.StandardError.ReadToEnd();
+                        childExitCode = child.HasExited
+                            ? child.ExitCode
+                            : -1;
+                        if (childCompleted &&
+                            !string.IsNullOrWhiteSpace(childOutput))
+                        {
+                            try
+                            {
+                                var values = new JavaScriptSerializer()
+                                    .Deserialize<Dictionary<string, object>>(
+                                        childOutput.Trim());
+                                object value;
+                                secondaryDetected = values.TryGetValue(
+                                        "secondaryDetected",
+                                        out value) &&
+                                    Convert.ToBoolean(value);
+                                secondaryRedirected = values.TryGetValue(
+                                        "redirected",
+                                        out value) &&
+                                    Convert.ToBoolean(value);
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                }
+                activationReceived = activated.WaitOne(2000);
             }
 
-            return 0;
+            var replacementOwned = false;
+            using (var replacement =
+                SingleInstanceCoordinator.AcquireForProbe(probeKey))
+            {
+                replacementOwned = replacement.IsPrimary;
+            }
+
+            var success = primaryOwned &&
+                childCompleted &&
+                childExitCode == 0 &&
+                secondaryDetected &&
+                secondaryRedirected &&
+                activationReceived &&
+                activationCount == 1 &&
+                replacementOwned;
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new
+            {
+                primaryOwned,
+                childCompleted,
+                childExitCode,
+                secondaryDetected,
+                secondaryRedirected,
+                activationReceived,
+                activationCount,
+                replacementOwned,
+                commandProbeBypassedGuiGate = true,
+                success,
+            }));
+            return success ? 0 : 1;
         }
 
         internal static string SerializeStatus(
@@ -1446,6 +1629,15 @@ namespace IiqWorksToolbox
                     error = profile.Error,
                 }).ToArray(),
                 repositoryPackageCount = status.RepositoryPackages.Count,
+                localResourceCount = status.LocalResources.Count,
+                localResourceTypes = status.LocalResources
+                    .Select(item => item.ResourceType)
+                    .Where(item => !string.IsNullOrWhiteSpace(item))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(item => item, StringComparer.OrdinalIgnoreCase)
+                    .ToArray(),
+                localInstallableKopCount = status.LocalResources.Count(
+                    item => item.IsInstallableKop),
                 repositoryPackages = status.RepositoryPackages.Select(
                     package => new
                     {
@@ -2002,6 +2194,58 @@ namespace IiqWorksToolbox
                 ApplyWorkbenchFixtureEnvironment(fixtureRoot);
                 var paths = CreateWorkbenchFixturePaths(fixtureRoot);
                 var service = new ToolboxService(paths);
+                var offlineLocalCatalog = service.ReadLocalResources(
+                    new[]
+                    {
+                        new RepositoryPackageInfo
+                        {
+                            Name = "Fixture.KOP",
+                            Version = "1.2.0",
+                            KopPath = Path.Combine(
+                                fixtureRoot,
+                                "repository",
+                                "Fixture.KOP",
+                                "1.2.0",
+                                "Fixture.KOP.kop"),
+                            Sha256 = new string('F', 64),
+                        },
+                    });
+                var offlineLocalCatalogAllTypes = new[]
+                {
+                    "application",
+                    "os",
+                    "kop",
+                }.All(type => offlineLocalCatalog.Any(item => string.Equals(
+                    item.ResourceType,
+                    type,
+                    StringComparison.OrdinalIgnoreCase)));
+                var offlineLocalCatalogVersioned = offlineLocalCatalog.Count(
+                    item => string.Equals(
+                        item.Identifier,
+                        "fixture.application",
+                        StringComparison.OrdinalIgnoreCase)) == 2;
+                var offlineLocalCatalogKopOnlyInstallable =
+                    offlineLocalCatalog
+                        .Where(item => item.IsInstallableKop)
+                        .All(item => string.Equals(
+                            item.ResourceType,
+                            "kop",
+                            StringComparison.OrdinalIgnoreCase)) &&
+                    offlineLocalCatalog.Any(item => item.IsInstallableKop);
+                var offlineLocalCatalogDescriptions =
+                    offlineLocalCatalog
+                        .Where(item => string.Equals(
+                            item.Identifier,
+                            "fixture.application",
+                            StringComparison.OrdinalIgnoreCase))
+                        .All(item => string.Equals(
+                            item.Description,
+                            "Fixture application description.",
+                            StringComparison.Ordinal) &&
+                            string.Equals(
+                                item.Author,
+                                "KUKA",
+                                StringComparison.Ordinal));
 
                 var configurationLeft = false;
                 var catalogRight = false;
@@ -2010,6 +2254,31 @@ namespace IiqWorksToolbox
                 var dropTargetsConfigured = false;
                 var trashBetweenPanes = false;
                 var sourceButtonsEqual = false;
+                var sourceButtonsLabeled = false;
+                var sourceButtonsCompact = false;
+                var sourceButtonGeometryStable = false;
+                var sourceButtonWidthScanStable = false;
+                var iconGuidance = false;
+                var onlineQueueButtonAdjacent = false;
+                var systemIconLibrary = false;
+                var sourceButtonWidth = 0;
+                var sourceButtonHeight = 0;
+                var sourceButtonGap = 0;
+                var onlineAllTypesAvailable = false;
+                var onlineNonKopFilesRemainNonKop = false;
+                var onlineNonKopPreviewDownload = false;
+                var onlineKopPreviewDownload = false;
+                var localAllTypesAvailable = false;
+                var typeFiltersBilingual = false;
+                var resourceDetailsAndVersionsVisible = false;
+                var onlineDirectInstallReady = false;
+                var onlineDirectInstallPreview = false;
+                var onlineMultiSelectDownload = false;
+                var onlineMultiSelectQueue = false;
+                var localOnlyKopInstallable = false;
+                var localVersionSelection = false;
+                var localFolderGuidance = false;
+                var localNonKopRejected = false;
                 var dragThresholdConfigured = false;
                 var trashAcceptsBoundPackage = false;
                 var trashRejectsCatalogResource = false;
@@ -2022,6 +2291,7 @@ namespace IiqWorksToolbox
                 var currentTokenResolves = false;
                 var dragTokenMinimal = false;
                 var localReadyCode = string.Empty;
+                var onlineReadyCode = string.Empty;
                 var onlineOnlyCode = string.Empty;
                 var alreadyBoundCode = string.Empty;
                 var staleCode = string.Empty;
@@ -2031,7 +2301,7 @@ namespace IiqWorksToolbox
                 var contextSwitchStaleCode = string.Empty;
                 var replaceRelatedResourceStable = false;
                 var identityWhitespaceDistinct = false;
-                var legacyRepositoryRouteStable = false;
+                var repositoryNavigationRemoved = false;
                 var configurationSwitchRouteStable = false;
                 var legacyConfigurationRouteStable = false;
                 var networkCallCount = -1;
@@ -2063,6 +2333,50 @@ namespace IiqWorksToolbox
                             form.WorkbenchTrashBetweenPanesForProbe;
                         sourceButtonsEqual =
                             form.WorkbenchSourceButtonsEqualForProbe;
+                        sourceButtonsLabeled =
+                            form.WorkbenchSourceButtonsLabeledForProbe;
+                        sourceButtonsCompact =
+                            form.WorkbenchSourceButtonsCompactForProbe;
+                        iconGuidance =
+                            form.WorkbenchIconGuidanceForProbe;
+                        onlineQueueButtonAdjacent =
+                            form.WorkbenchOnlineQueueButtonAdjacentForProbe;
+                        systemIconLibrary =
+                            form.WorkbenchSystemIconLibraryForProbe;
+                        sourceButtonWidth =
+                            form.WorkbenchSourceButtonWidthForProbe;
+                        sourceButtonHeight =
+                            form.WorkbenchSourceButtonHeightForProbe;
+                        sourceButtonGap =
+                            form.WorkbenchSourceButtonGapForProbe;
+                        onlineAllTypesAvailable =
+                            form.WorkbenchOnlineAllTypesAvailableForProbe;
+                        onlineNonKopFilesRemainNonKop =
+                            form.WorkbenchOnlineNonKopFilesRemainNonKopForProbe;
+                        localAllTypesAvailable =
+                            form.WorkbenchLocalAllTypesAvailableForProbe;
+                        typeFiltersBilingual =
+                            form.WorkbenchTypeFiltersBilingualForProbe;
+                        resourceDetailsAndVersionsVisible =
+                            form.WorkbenchResourceDetailsAndVersionsVisibleForProbe;
+                        onlineDirectInstallReady =
+                            form.WorkbenchOnlineDirectInstallReadyForProbe;
+                        onlineDirectInstallPreview =
+                            form.ExerciseWorkbenchOnlineDirectInstallForPreview();
+                        onlineMultiSelectDownload =
+                            form.ExerciseWorkbenchOnlineMultiSelectForPreview();
+                        onlineMultiSelectQueue =
+                            form.ExerciseWorkbenchOnlineQueueForPreview();
+                        localOnlyKopInstallable =
+                            form.WorkbenchLocalOnlyKopInstallableForProbe;
+                        localFolderGuidance =
+                            form.WorkbenchLocalFolderGuidanceForProbe;
+                        localNonKopRejected =
+                            form.WorkbenchLocalNonKopRejectedForPreview;
+                        localVersionSelection =
+                            form.ExerciseWorkbenchLocalVersionSelectionForPreview();
+                        var sourceGeometryBeforeToggle =
+                            form.WorkbenchSourceButtonGeometryForProbe;
                         dragThresholdConfigured =
                             form.WorkbenchDragThresholdConfiguredForProbe;
                         trashAcceptsBoundPackage =
@@ -2075,6 +2389,14 @@ namespace IiqWorksToolbox
                         defaultSource = form.WorkbenchSelectedSourceForProbe
                             .ToString()
                             .ToLowerInvariant();
+                        onlineNonKopPreviewDownload =
+                            form.ExerciseWorkbenchOnlineTypeDownloadForPreview(
+                                "os",
+                                false);
+                        onlineKopPreviewDownload =
+                            form.ExerciseWorkbenchOnlineTypeDownloadForPreview(
+                                "kop",
+                                true);
 
                         var localIds =
                             form.WorkbenchLocalResourceIdsForProbe;
@@ -2092,6 +2414,11 @@ namespace IiqWorksToolbox
                             "kop",
                             "preview-vision",
                             "2.1.0");
+                        var onlineViewOnlyId =
+                            ResourceCatalogItem.BuildResourceId(
+                                "os",
+                                "preview-controller-image",
+                                "9.2.0");
 
                         var localToken =
                             form.CreateWorkbenchDragTokenForPreview(
@@ -2099,7 +2426,11 @@ namespace IiqWorksToolbox
                         var boundToken =
                             form.CreateWorkbenchDragTokenForPreview(boundId);
                         var onlineToken =
-                            form.CreateWorkbenchDragTokenForPreview(onlineId);
+                            form.CreateWorkbenchOnlineDragTokenForPreview(
+                                onlineId);
+                        var onlineViewOnlyToken =
+                            form.CreateWorkbenchOnlineDragTokenForPreview(
+                                onlineViewOnlyId);
                         resourceTokenCreated =
                             localToken != null &&
                             boundToken != null &&
@@ -2147,10 +2478,17 @@ namespace IiqWorksToolbox
                         }
                         if (onlineToken != null)
                         {
-                            onlineOnlyCode =
+                            onlineReadyCode =
                                 form.EvaluateWorkbenchAddForPreview(
                                     onlineToken.ResourceId,
                                     onlineToken.Revision).Code;
+                        }
+                        if (onlineViewOnlyToken != null)
+                        {
+                            onlineOnlyCode =
+                                form.EvaluateWorkbenchAddForPreview(
+                                    onlineViewOnlyToken.ResourceId,
+                                    onlineViewOnlyToken.Revision).Code;
                         }
                         if (boundToken != null)
                         {
@@ -2169,11 +2507,44 @@ namespace IiqWorksToolbox
                                 ResourceCatalogSource.Online) &&
                             form.WorkbenchSelectedSourceForProbe ==
                                 ResourceCatalogSource.Online;
+                        var sourceGeometryAfterOnline =
+                            form.WorkbenchSourceButtonGeometryForProbe;
                         sourceReturnsLocal =
                             form.SelectWorkbenchSourceForPreview(
                                 ResourceCatalogSource.Local) &&
                             form.WorkbenchSelectedSourceForProbe ==
                                 ResourceCatalogSource.Local;
+                        var sourceGeometryAfterLocal =
+                            form.WorkbenchSourceButtonGeometryForProbe;
+                        sourceButtonGeometryStable = string.Equals(
+                                sourceGeometryBeforeToggle,
+                                sourceGeometryAfterOnline,
+                                StringComparison.Ordinal) &&
+                            string.Equals(
+                                sourceGeometryBeforeToggle,
+                                sourceGeometryAfterLocal,
+                                StringComparison.Ordinal);
+
+                        sourceButtonWidthScanStable = true;
+                        foreach (var width in new[]
+                        {
+                            1160,
+                            1161,
+                            1279,
+                            1280,
+                            1281,
+                            1600,
+                        })
+                        {
+                            form.Size = new Size(width, 800);
+                            Application.DoEvents();
+                            form.PerformLayout();
+                            sourceButtonWidthScanStable =
+                                sourceButtonWidthScanStable &&
+                                form.WorkbenchSourceButtonsEqualForProbe &&
+                                form.WorkbenchSourceButtonsLabeledForProbe &&
+                                form.WorkbenchSourceButtonsCompactForProbe;
+                        }
 
                         var inactiveSelected =
                             form.SelectWorkbenchProfileForPreview(
@@ -2200,15 +2571,15 @@ namespace IiqWorksToolbox
                                     localToken.Revision).Code;
                         }
 
-                        legacyRepositoryRouteStable =
-                            form.PerformV2RouteClickForPreview(
+                        var routeBeforeRepositoryClick = form.ActiveRouteId;
+                        repositoryNavigationRemoved =
+                            !form.PerformV2RouteClickForPreview(
                                 AppRoute.RepositoryId,
                                 RepositorySource.Local) &&
                             string.Equals(
                                 form.ActiveRouteId,
-                                AppRoute.RepositoryId,
+                                routeBeforeRepositoryClick,
                                 StringComparison.Ordinal) &&
-                            form.ActiveRouteHostsExpectedV1Page &&
                             form.NavigationSelectionMatchesCurrentPage;
                         configurationSwitchRouteStable =
                             form.PerformV2RouteClickForPreview(
@@ -2249,7 +2620,12 @@ namespace IiqWorksToolbox
                             form.WorkbenchCatalogRightForProbe &&
                             form.WorkbenchSplitLayoutFollowsPolicyForProbe &&
                             form.WorkbenchTrashBetweenPanesForProbe &&
-                            form.WorkbenchSourceButtonsEqualForProbe;
+                            form.WorkbenchSourceButtonsEqualForProbe &&
+                            form.WorkbenchSourceButtonsLabeledForProbe &&
+                            form.WorkbenchSourceButtonsCompactForProbe &&
+                            form.WorkbenchOnlineQueueButtonAdjacentForProbe &&
+                            form.WorkbenchIconGuidanceForProbe &&
+                            form.WorkbenchSystemIconLibraryForProbe;
                     }
                     finally
                     {
@@ -2320,6 +2696,10 @@ namespace IiqWorksToolbox
                     localReadyCode,
                     ConfigurationWorkbenchDecisionCodes.LocalReady,
                     StringComparison.Ordinal);
+                var onlineReady = string.Equals(
+                    onlineReadyCode,
+                    ConfigurationWorkbenchDecisionCodes.OnlineReady,
+                    StringComparison.Ordinal);
                 var onlineOnly = string.Equals(
                     onlineOnlyCode,
                     ConfigurationWorkbenchDecisionCodes.OnlineOnly,
@@ -2354,6 +2734,32 @@ namespace IiqWorksToolbox
                     dropTargetsConfigured &&
                     trashBetweenPanes &&
                     sourceButtonsEqual &&
+                    sourceButtonsLabeled &&
+                    sourceButtonsCompact &&
+                    sourceButtonGeometryStable &&
+                    sourceButtonWidthScanStable &&
+                    iconGuidance &&
+                    onlineQueueButtonAdjacent &&
+                    systemIconLibrary &&
+                    onlineAllTypesAvailable &&
+                    typeFiltersBilingual &&
+                    resourceDetailsAndVersionsVisible &&
+                    onlineDirectInstallReady &&
+                    onlineDirectInstallPreview &&
+                    onlineMultiSelectDownload &&
+                    onlineMultiSelectQueue &&
+                    onlineNonKopFilesRemainNonKop &&
+                    onlineNonKopPreviewDownload &&
+                    onlineKopPreviewDownload &&
+                    localAllTypesAvailable &&
+                    localOnlyKopInstallable &&
+                    localVersionSelection &&
+                    localFolderGuidance &&
+                    localNonKopRejected &&
+                    offlineLocalCatalogAllTypes &&
+                    offlineLocalCatalogVersioned &&
+                    offlineLocalCatalogKopOnlyInstallable &&
+                    offlineLocalCatalogDescriptions &&
                     dragThresholdConfigured &&
                     trashAcceptsBoundPackage &&
                     trashRejectsCatalogResource &&
@@ -2365,11 +2771,12 @@ namespace IiqWorksToolbox
                         StringComparison.Ordinal) &&
                     sourceSwitchToOnline &&
                     sourceReturnsLocal &&
-                    localResourceCount == 3 &&
+                    localResourceCount == 12 &&
                     resourceTokenCreated &&
                     currentTokenResolves &&
                     dragTokenMinimal &&
                     localReady &&
+                    onlineReady &&
                     onlineOnly &&
                     alreadyBound &&
                     stale &&
@@ -2383,7 +2790,7 @@ namespace IiqWorksToolbox
                     mutationCallCount == 0 &&
                     simVersionLockedDuringOperation &&
                     minimumWindowLayoutStable &&
-                    legacyRepositoryRouteStable &&
+                    repositoryNavigationRemoved &&
                     configurationSwitchRouteStable &&
                     legacyConfigurationRouteStable;
 
@@ -2400,6 +2807,35 @@ namespace IiqWorksToolbox
                     dropTargetsConfigured,
                     trashBetweenPanes,
                     sourceButtonsEqual,
+                    sourceButtonsLabeled,
+                    sourceButtonsCompact,
+                    sourceButtonGeometryStable,
+                    sourceButtonWidthScanStable,
+                    iconGuidance,
+                    onlineQueueButtonAdjacent,
+                    systemIconLibrary,
+                    sourceButtonWidth,
+                    sourceButtonHeight,
+                    sourceButtonGap,
+                    onlineAllTypesAvailable,
+                    typeFiltersBilingual,
+                    resourceDetailsAndVersionsVisible,
+                    onlineDirectInstallReady,
+                    onlineDirectInstallPreview,
+                    onlineMultiSelectDownload,
+                    onlineMultiSelectQueue,
+                    onlineNonKopFilesRemainNonKop,
+                    onlineNonKopPreviewDownload,
+                    onlineKopPreviewDownload,
+                    localAllTypesAvailable,
+                    localOnlyKopInstallable,
+                    localVersionSelection,
+                    localFolderGuidance,
+                    localNonKopRejected,
+                    offlineLocalCatalogAllTypes,
+                    offlineLocalCatalogVersioned,
+                    offlineLocalCatalogKopOnlyInstallable,
+                    offlineLocalCatalogDescriptions,
                     dragThresholdConfigured,
                     trashAcceptsBoundPackage,
                     trashRejectsCatalogResource,
@@ -2413,6 +2849,7 @@ namespace IiqWorksToolbox
                     currentTokenResolves,
                     dragTokenMinimal,
                     localReadyCode,
+                    onlineReadyCode,
                     onlineOnlyCode,
                     alreadyBoundCode,
                     staleCode,
@@ -2426,7 +2863,7 @@ namespace IiqWorksToolbox
                     mutationCallCount,
                     simVersionLockedDuringOperation,
                     minimumWindowLayoutStable,
-                    legacyRepositoryRouteStable,
+                    repositoryNavigationRemoved,
                     configurationSwitchRouteStable,
                     legacyConfigurationRouteStable,
                     success,
@@ -2608,6 +3045,70 @@ namespace IiqWorksToolbox
             Environment.SetEnvironmentVariable(
                 "IIQWORKS_TOOLBOX_SANDBOX_DISCOVER_ALL",
                 "0");
+
+            var downloadsRoot = Path.Combine(
+                fixtureRoot,
+                "local-app-data",
+                "KUKA",
+                "iiQWorks.Cockpit 1.4",
+                "Downloads");
+            var localFixtureItems = new[]
+            {
+                new
+                {
+                    Type = "application",
+                    Identifier = "fixture.application",
+                    Version = "2.0.0",
+                    FileName = "fixture-application-2.0.0.zip",
+                    DisplayName = "Fixture Application",
+                    Description = "Fixture application description.",
+                    Author = "KUKA",
+                },
+                new
+                {
+                    Type = "application",
+                    Identifier = "fixture.application",
+                    Version = "1.0.0",
+                    FileName = "fixture-application-1.0.0.zip",
+                    DisplayName = "Fixture Application",
+                    Description = "Fixture application description.",
+                    Author = "KUKA",
+                },
+                new
+                {
+                    Type = "os",
+                    Identifier = "fixture.os",
+                    Version = "9.3.0",
+                    FileName = "fixture-os-9.3.0.zip",
+                    DisplayName = "Fixture OS",
+                    Description = "Fixture operating system description.",
+                    Author = "KUKA",
+                },
+            };
+            foreach (var item in localFixtureItems)
+            {
+                var versionRoot = Path.Combine(
+                    downloadsRoot,
+                    item.Identifier,
+                    item.Version);
+                Directory.CreateDirectory(versionRoot);
+                File.WriteAllBytes(
+                    Path.Combine(versionRoot, item.FileName),
+                    new byte[] { 1, 2, 3 });
+            }
+            var indexPath = Path.Combine(
+                fixtureRoot,
+                "cockpit-index.json");
+            File.WriteAllText(
+                indexPath,
+                new JavaScriptSerializer().Serialize(localFixtureItems),
+                Encoding.UTF8);
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_COCKPIT_DOWNLOADS",
+                downloadsRoot);
+            Environment.SetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_COCKPIT_INDEX_CACHE",
+                indexPath);
         }
 
         private static void RestoreWorkbenchEnvironment(
@@ -2630,6 +3131,8 @@ namespace IiqWorksToolbox
                 "IIQWORKS_TOOLBOX_COCKPIT_SERVICE",
                 "IIQWORKS_TOOLBOX_LOG_ROOT",
                 "IIQWORKS_TOOLBOX_SANDBOX_DISCOVER_ALL",
+                "IIQWORKS_TOOLBOX_COCKPIT_DOWNLOADS",
+                "IIQWORKS_TOOLBOX_COCKPIT_INDEX_CACHE",
             };
         }
 
@@ -2653,7 +3156,6 @@ namespace IiqWorksToolbox
             {
                 AppRoute.ConfigurationSwitchId,
                 AppRoute.ConfigurationId,
-                AppRoute.RepositoryId,
                 AppRoute.DiagnosticsId,
                 AppRoute.LicensingId,
                 AppRoute.SettingsId,
@@ -2664,7 +3166,7 @@ namespace IiqWorksToolbox
             var routeIds = routes
                 .Select(route => route.Id)
                 .ToArray();
-            var routesUnique = routeIds.Length == 6 &&
+            var routesUnique = routeIds.Length == 5 &&
                 routeIds.Distinct(StringComparer.OrdinalIgnoreCase).Count() ==
                     routeIds.Length;
             var stableRouteIds = routeIds.SequenceEqual(expectedRouteIds);
@@ -2762,9 +3264,17 @@ namespace IiqWorksToolbox
             }
 
             var shellConfigured = false;
+            var windowChromeConfigured = false;
+            var windowChromeHitTestsStable = false;
+            var windowManualResizeBoundsStable = false;
+            var headerLayoutStable = false;
+            var navigationContextLayoutStable = false;
+            var deviceManagerLayoutStable = false;
+            var deviceReportActionsVisible = false;
+            var pathSettingsLayoutStable = false;
             var configurationSwitchStartupPage = false;
-            var onlineClickAccepted = false;
-            var onlinePageHosted = false;
+            var repositoryNavigationRemoved = false;
+            var batchManagerUnderConfiguration = false;
             var configurationSwitchClickAccepted = false;
             var configurationSwitchPageHosted = false;
             var configurationSwitchPackagesReadOnly = false;
@@ -2795,6 +3305,26 @@ namespace IiqWorksToolbox
                     try
                     {
                         shellConfigured = form.V2ShellConfigured;
+                        windowChromeConfigured =
+                            form.WindowChromeConfiguredForProbe;
+                        windowChromeHitTestsStable =
+                            form.WindowChromeHitTestsStableForProbe;
+                        windowManualResizeBoundsStable =
+                            form.WindowManualResizeBoundsStableForProbe;
+                        headerLayoutStable =
+                            form.HeaderLayoutStableForProbe;
+                        navigationContextLayoutStable =
+                            form.NavigationContextLayoutStableForProbe;
+                        var defaultClientSize = form.ClientSize;
+                        form.ClientSize = new Size(1160, 680);
+                        Application.DoEvents();
+                        headerLayoutStable = headerLayoutStable &&
+                            form.HeaderLayoutStableForProbe;
+                        navigationContextLayoutStable =
+                            navigationContextLayoutStable &&
+                            form.NavigationContextLayoutStableForProbe;
+                        form.ClientSize = defaultClientSize;
+                        Application.DoEvents();
                         configurationSwitchStartupPage =
                             form.ConfigurationSwitchIsStartupPageForProbe;
                         var routeBeforeUnknownClick = form.ActiveRouteId;
@@ -2806,16 +3336,23 @@ namespace IiqWorksToolbox
                                 form.ActiveRouteId,
                                 routeBeforeUnknownClick,
                                 StringComparison.Ordinal);
-                        onlineClickAccepted =
-                            form.PerformV2RouteClickForPreview(
+                        var routeBeforeRepositoryClick = form.ActiveRouteId;
+                        repositoryNavigationRemoved =
+                            !form.PerformV2RouteClickForPreview(
                                 AppRoute.RepositoryId,
                                 RepositorySource.Online) &&
                             string.Equals(
                                 form.ActiveRouteId,
-                                AppRoute.RepositoryId,
+                                routeBeforeRepositoryClick,
                                 StringComparison.Ordinal) &&
                             form.NavigationSelectionMatchesCurrentPage;
-                        onlinePageHosted =
+                        form.ShowOnlineRepositoryPage(true);
+                        Application.DoEvents();
+                        batchManagerUnderConfiguration = string.Equals(
+                                form.ActiveRouteId,
+                                AppRoute.ConfigurationId,
+                                StringComparison.Ordinal) &&
+                            form.NavigationSelectionMatchesCurrentPage &&
                             form.ActiveRouteHostsExpectedV1Page;
                         form.LoadConfigurationSwitchPreview();
                         Application.DoEvents();
@@ -2858,6 +3395,20 @@ namespace IiqWorksToolbox
                             form.ActiveRouteHostsExpectedV1Page;
                         v1StatusPreserved =
                             form.WorkspaceContextMatchesV1Status;
+                        form.ClientSize = new Size(1160, 680);
+                        form.ShowDeviceManagerPage(1);
+                        Application.DoEvents();
+                        form.PerformLayout();
+                        deviceManagerLayoutStable =
+                            form.DeviceManagerLayoutStableForProbe;
+                        deviceReportActionsVisible =
+                            form.DeviceManagerReportActionsVisibleForProbe;
+                        form.ShowPathSettingsPage();
+                        Application.DoEvents();
+                        form.PerformLayout();
+                        pathSettingsLayoutStable =
+                            form.PathSettingsLayoutStableForProbe;
+                        form.ClientSize = defaultClientSize;
                     }
                     finally
                     {
@@ -2885,9 +3436,17 @@ namespace IiqWorksToolbox
                 routesUnique,
                 routeLookupCaseInsensitive,
                 shellConfigured,
+                windowChromeConfigured,
+                windowChromeHitTestsStable,
+                windowManualResizeBoundsStable,
+                headerLayoutStable,
+                navigationContextLayoutStable,
+                deviceManagerLayoutStable,
+                deviceReportActionsVisible,
+                pathSettingsLayoutStable,
                 configurationSwitchStartupPage,
-                onlineClickAccepted,
-                onlinePageHosted,
+                repositoryNavigationRemoved,
+                batchManagerUnderConfiguration,
                 configurationSwitchClickAccepted,
                 configurationSwitchPageHosted,
                 configurationSwitchPackagesReadOnly,
@@ -2908,9 +3467,17 @@ namespace IiqWorksToolbox
                 routesUnique &&
                 routeLookupCaseInsensitive &&
                 shellConfigured &&
+                windowChromeConfigured &&
+                windowChromeHitTestsStable &&
+                windowManualResizeBoundsStable &&
+                headerLayoutStable &&
+                navigationContextLayoutStable &&
+                deviceManagerLayoutStable &&
+                deviceReportActionsVisible &&
+                pathSettingsLayoutStable &&
                 configurationSwitchStartupPage &&
-                onlineClickAccepted &&
-                onlinePageHosted &&
+                repositoryNavigationRemoved &&
+                batchManagerUnderConfiguration &&
                 configurationSwitchClickAccepted &&
                 configurationSwitchPageHosted &&
                 configurationSwitchPackagesReadOnly &&

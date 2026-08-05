@@ -1,6 +1,6 @@
 # TODO
 
-Last updated: 2026-08-03
+Last updated: 2026-08-05
 
 Only unfinished work is listed here.
 
@@ -38,6 +38,23 @@ Only unfinished work is listed here.
 
 ## P1 - V2 Desktop Acceptance
 
+- [x] After V2 was closed, install the verified UI/KDM candidate silently with
+      a rollback copy. The installed fake-CLI, workbench and shell probes pass;
+      no window was launched or foregrounded.
+- [ ] Visually check the lower-left current-configuration card, online queue
+      button, settings labels and diagnostic report page at normal and minimum
+      window sizes.
+- [ ] Launch V2 normally, minimize it, click the same desktop shortcut again
+      and confirm the original window restores/activates while Task Manager
+      shows only one V2 GUI process. Repeat once while maximized and confirm it
+      stays maximized. The cross-process no-window probe already passes.
+- [x] Restore move/resize behavior for the borderless main window: header/title
+      dragging, maximized restore-drag, and a capture-based eight-direction
+      resize loop with minimum/maximum clamping are covered by the V2 shell
+      probe. Do not regress to hit testing without actual bound updates.
+- [x] Remove the native bright frame and rebalance header/navigation/table
+      typography. Default/minimum header geometry, full resource types and
+      overflow-only dialog scrolling are locally verified.
 - [x] Merge the `1.14.0.0` V2 UI candidate after GitHub CI passes.
 - [x] Publish tag `v1.14.0.0` as a non-prerelease GitHub Latest Release only
       after its downloaded ZIP passes exact size/hash, identity, isolated
@@ -51,6 +68,18 @@ Only unfinished work is listed here.
       `Install-V2-Preview.ps1` and report only launch/update success or a
       sanitized failure message; do not share local paths, profiles or KDM
       identifiers.
+- [ ] After the local icon-first slice is explicitly published, have one
+      colleague confirm the five-route navigation, icon-only routine controls,
+      visible middle trash target, official system glyphs and equal labeled
+      `本地` / `在线` source controls.
+- [ ] In that acceptance pass, download one non-KOP resource (for example OS
+      or VCMX) and confirm it remains downloadable but is not offered as a KOP
+      configuration import.
+- [ ] Confirm the installed local source shows all real resource types, groups
+      multiple versions under one resource, switches the exact version, shows
+      the cached description, opens the selected folder and enables
+      configuration install only for verified KOP records. Confirm both local
+      and online filters show the bilingual type labels.
 - [ ] Confirm V2 opens directly on `配置切换` and the horizontal configuration
       workbench keeps visible selection/current markers after refresh.
 - [ ] Visually confirm one dependency-bearing install shows the prerequisite
@@ -58,15 +87,28 @@ Only unfinished work is listed here.
       profile read-back. The service-level install/remove loop already passed;
       do not repeat it unless the visible UI is under test.
 - [ ] Cancel one styled add/remove confirmation and verify zero changes.
-- [ ] While Cockpit is logged in, optionally verify one small package through
-      download -> explicit local import -> refresh -> drag into configuration.
+- [ ] While Cockpit is logged in, drag one small online KOP at an explicitly
+      selected version directly into a disposable configuration. Confirm the
+      guarded download -> validation -> central import -> prerequisite plan ->
+      themed confirmation -> bind/install chain and then remove it normally.
+- [ ] Ctrl/Shift-select at least two online resources with explicit versions,
+      click the new adjacent queue button, open the existing batch manager and
+      confirm both exact versions appear once. Then run one batch download and
+      confirm each exact version appears in the refreshed local catalog.
+      Include one non-KOP resource and confirm it is downloadable but cannot be
+      dragged into a KOP configuration.
 
 ## P1 - Diagnostics Reports
 
-- [ ] After the KDM credential gate passes, validate the report-list command
-      with sanitized output.
-- [ ] Implement and test report creation/download as one separate reversible
-      slice; keep credentials memory-only and raw vendor output out of logs/UI.
+- [ ] After the KDM credential gate passes, validate the real report-list
+      command with sanitized output. Combined `name=value` transport is already
+      covered by an isolated cross-process regression.
+- [ ] Against a disposable/approved instance, create one diagnostic package
+      using its real Storage ID (normally the configured `KUKA-DATA`). Confirm
+      the corrected `-target_instances=<id1;id2>` transport passes vendor
+      parsing, then download one named report. Confirm the selected destination
+      contains the expected file; keep credentials memory-only and raw vendor
+      output out of notes/logs.
 
 ## P2 - Deferred Hardening
 

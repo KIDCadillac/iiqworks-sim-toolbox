@@ -1,15 +1,16 @@
 # Handoff
 
-Last updated: 2026-08-03
+Last updated: 2026-08-05
 
 ## Repository Snapshot
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `main`
+- Current working branch: `codex/v2-icon-ui-polish`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen milestone file version: `1.12.1.0`
-- Installed local VC cleanup hotfix: `1.12.2.0`
+- Frozen V1 VC cleanup source baseline: `1.12.2.0`; local V1 installation was
+  removed at the user's request.
 - Last public stable release: `v1.10.0.0`
 - V1 remains the functional-validation milestone. The V2 application shell,
   horizontal configuration workbench and separate fast-switch page are
@@ -17,6 +18,198 @@ Last updated: 2026-08-03
   through PR #3 and public as `v1.13.0.0-preview.1`.
 
 ## Current Handoff: V2 1.14 Acceptance
+
+### Current KDM report instance-list fix (included in this branch upload)
+
+- Keep create-report instance transport as one
+  `-target_instances=<id1;id2>` argument. The installed vendor help explicitly
+  defines semicolon separation for this option.
+- Never restore `-instance_identifiers=<id>`: KUKA.DeviceManager `1.3.0.4708`
+  attempts to convert that value directly to `System.String[]` and rejects a
+  normal single GUID.
+- The fake-CLI process test requires two synthetic IDs in one option and
+  rejects the obsolete name. Release build is clean, the workbench probe is
+  stable across five runs and the full deterministic suite is `136/136`.
+- The user-authorized silent replacement completed without launching the GUI.
+  Active SHA-256 is
+  `827EBC136B813FA06FC32182E18395F6B296D7335A1BD5EF588B353104DA831E`;
+  installed KDM fake-CLI, workbench and shell probes pass. The rollback copy is
+  `IiqWorksToolbox-V2-Preview.before-kdmc-target-instances.20260805-140912.exe`.
+- No controller or report action occurred during verification. This GitHub
+  upload is source/PR only: no tag, Release or update-manifest change. The next
+  step is one user-driven report retry with only the sanitized result recorded.
+
+### Current online queue shortcut (included in this branch upload)
+
+- In `ConfigurationWorkbenchPanel`, keep the compact queue button immediately
+  after direct download and before KOP import. It must preserve each selected
+  row's exact version and forward selections through
+  `QueueWorkbenchOnlineDownloads` to the single queue owned by
+  `OnlineRepositoryPanel`.
+- Do not add another queue collection to the workbench. Keep central validation,
+  cloning and identifier-plus-version deduplication in
+  `OnlineRepositoryPanel.EnqueueSelections`.
+- Workbench probe fields `onlineQueueButtonAdjacent` and
+  `onlineMultiSelectQueue` are required. Current Release build is clean and the
+  deterministic suite is `136/136`.
+- The queue shortcut is included in the active local V2. No GUI was launched.
+  This GitHub upload changes only the source branch/PR; it does not publish a
+  Release or alter either update manifest.
+
+### Current UI layout polish (packaged, not installed or published)
+
+- Resume from the compact navigation summary and responsive layouts in
+  `ToolboxNavigationRail.cs`, `PathSettingsPanel.cs`,
+  `DeviceManagerPanel.cs`, `ConfigurationWorkbenchPanel.cs` and
+  `OnlineRepositoryPanel.cs`. Do not restore absolute-position text in the
+  lower-left summary or DeviceManager header.
+- `--self-test-v2-shell` now asserts navigation context geometry, settings
+  label geometry and DeviceManager report-action visibility at minimum size.
+  `--minimum-window --screenshot ...` is a hidden offscreen QA path and must
+  remain outside the normal single-instance GUI gate.
+- Before/after evidence for all seven main states and three dialogs is local-
+  only under `local-analysis/session-context/iiqworks-v2-ui-overlap-audit-20260804`
+  in the private engineering workspace.
+  Do not commit these screenshots because they contain local machine state.
+- Release build is clean; source suite is `135/135`; packaged V2 shell and
+  workbench probes pass. ZIP is `330095` bytes with SHA-256
+  `876D99017A9F1BAC83666D154BE078B48BFECD6153A1340D31EDC82837CF815E`.
+- At that validation point, the user's open installed V2 was deliberately left
+  untouched; it was later replaced only after explicit authorization. Do not
+  terminate or foreground a user process. No Release or manifest change belongs
+  to this source upload.
+
+### Current single-instance startup fix (not published)
+
+- Enforce single-instance only for normal GUI launches. The first V2 process
+  owns the session-local mutex and activation listener; later launches signal
+  it and exit before a second `MainForm` is created.
+- Keep the private window-property lookup plus activation event. The direct
+  path grants foreground permission, restores only minimized windows and brings
+  the exact tagged V2 window forward; the event path covers startup races.
+- Do not use process-name/title matching and do not apply the GUI mutex to
+  screenshots, self-tests, updater commands or other command-line probes.
+- The cross-process probe proves one primary, one rejected secondary, exactly
+  one activation callback and successful ownership after primary disposal. It
+  runs without creating a visible form. Full suite is `135/135`.
+- Active V2 is `841216` bytes with SHA-256
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+  Local ZIP is `328808` bytes with SHA-256
+  `6B5D9F3283B9B2F6DC07877831316E35A551213AA8FEA97BA3045A539F307FEB`.
+- Next user acceptance: launch V2, minimize it, click the same shortcut again
+  and confirm the original window restores with only one V2 GUI process.
+- Source is uncommitted/unpushed; no release or update manifest changed. V1 is
+  out of scope.
+
+### Current KDM report fix (not published)
+
+- Official installed `kdmc.exe -reporting ... -help` output proves every report
+  option uses a single `name=value` argument. Keep show/create/download report
+  storage, instance identifiers, destination, report names, address, username,
+  password and timeout in that form; never restore the old split-token builder.
+- Preserve the password exactly, including leading/trailing whitespace, while
+  keeping it out of output and audit logs. Storage/instance/path/name values may
+  be trimmed at their normal UI boundary.
+- Create-report must fail locally before child-process launch when Storage ID,
+  selected instance or destination is absent. Download-report must do the same
+  for report names or destination. Do not create a destination folder before
+  these field checks pass.
+- The compiled fake-CLI regression exercises all three reporting operations
+  across a real Windows process boundary and proves blank Storage ID invokes no
+  child process. Source suite is `134/134`; installed regression and existing
+  device-selection/workbench probes pass with no real controller/report action.
+- Active V2 is `841216` bytes with SHA-256
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+  Local ZIP is `328808` bytes with SHA-256
+  `6B5D9F3283B9B2F6DC07877831316E35A551213AA8FEA97BA3045A539F307FEB`.
+- The next gate is one user-authorized real report-list/create/download check
+  against the already selected Controller Manager instance. Record only the
+  sanitized outcome; do not store credentials, addresses or instance IDs.
+- Source is uncommitted/unpushed; no release or update manifest changed. V1 is
+  not part of this fix.
+
+### Current direct-online candidate (not published)
+
+- Both workbench sources expose the same bilingual type filters, an explicit
+  exact-version selector and a compact description card. Local descriptions
+  come only from official Cockpit caches already on disk; keep local browsing
+  independent of Cockpit service/network availability.
+- Online KOP drag is now one guarded user workflow: exact-version download,
+  file validation, central-repository import, prerequisite plan, themed
+  confirmation and profile bind/install. Reuse an already-local exact version
+  instead of redownloading it. Keep non-KOP resources download-only.
+- The online table is genuinely multi-select. Ctrl/Shift-selected rows are
+  batch-downloaded at their individually selected exact versions, followed by
+  a local-catalog refresh. Do not restore the old download-then-manual-import
+  gate or silently substitute the latest version.
+- If the operator cancels installation, or a later import/install step fails,
+  retain any verified downloaded/imported artifact so the operation can be
+  retried; never pretend that the whole chain was rolled back.
+- Source and installed `--self-test-v2-workbench` probes cover direct online
+  preview, two-row multi-download preview, bilingual filters, exact versions,
+  descriptions and offline local-cache enrichment with `0` network calls and
+  `0` mutations. Release build is `0/0`; full suite is `133/133`.
+- Active V2 path:
+  `%LOCALAPPDATA%\Programs\IiqWorksToolbox-V2-Preview\IiqWorksToolbox-V2-Preview.exe`.
+  Size is `841216` bytes; SHA-256 is
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+- Local handoff ZIP:
+  `dist/IiqWorksToolbox-V2-Preview-1.14.0.0.zip`, `328808` bytes, SHA-256
+  `6B5D9F3283B9B2F6DC07877831316E35A551213AA8FEA97BA3045A539F307FEB`.
+- This slice is included in the current source-branch upload. Do not publish,
+  tag or alter update manifests without a new explicit user request. V1 remains
+  out of scope.
+
+### Local icon-first candidate (not published)
+
+- Visible navigation has five routes: `配置切换`, `配置管理`, `诊断中心`,
+  `许可证`, `设置`. Do not restore the standalone repository route.
+- `配置管理` owns both compact local/online sources. The selector uses equal
+  horizontal icon-plus-text buttons labeled `本地` and `在线`. Its online
+  catalog includes all official resource classes; non-KOP files download to
+  Cockpit Downloads but cannot be imported into a KOP configuration.
+- The local source now independently scans every installed Cockpit `Downloads`
+  tree and merges it with the central `OptionPackages` KOP repository. Keep
+  this read strictly offline: do not start Cockpit or query REST merely to show
+  local files.
+- Keep local resources grouped by type + identifier with one exact-version
+  selector. The type filter must expose every canonical resource class and the
+  File Explorer icon must resolve the selected local path. Only records marked
+  as verified central KOPs may enter the drag/install lifecycle; non-KOP files
+  and downloaded-only KOPs remain view-only.
+- The hidden full online manager remains reachable from the queue icon as a
+  configuration subview and retains exact-version batch queue, progress and
+  cancellation.
+- Routine controls and grid actions remain icon-only, but source selection must
+  remain icon plus visible text. Keep tooltips and accessibility names. Use the
+  installed Windows `Segoe MDL2 Assets` glyph library instead of hand-drawn
+  line icons.
+- Keep the default client size at `1500 x 960`. Do not replace the original
+  orange/white-gear desktop icon; the main title bar intentionally uses its
+  own reduced version of the same orange-center gear for clear 16 px display.
+- Do not add `WS_THICKFRAME` to the borderless main form: it paints a bright
+  native strip. `WM_NCHITTEST` alone changes the hit/cursor but does not start
+  resizing on this machine. Keep the custom capture-based resize loop, its
+  eight-zone DPI hit test and the registered title/header drag surfaces.
+- Keep header widths responsive (`1500 x 960` default and `1160 x 680`
+  minimum). Preserve the wider quick-switch columns, dark workbench selectors,
+  full online type column and overflow-only dialog scrollbar behavior.
+- Current verification is Release `0` errors, probes green and `133/133`
+  deterministic tests. Offscreen renders are under local `artifacts/ui-review`
+  and are not release assets.
+- The candidate is installed at the existing V2 Preview target and the existing
+  desktop V2 shortcut resolves to it. Installed EXE SHA-256 is
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`;
+  installed workbench and shell probes pass.
+- Current real read-only local snapshot: `82` exact versions, `72` verified
+  installable KOPs, and Application/KOP/OS types. Release build and all
+  `133/133` tests pass; installed/source local-page renders hash-identically.
+- V1 install files/shortcuts and old V2 test binaries were sent to the Recycle
+  Bin. Shared settings, logs and backups were preserved; the previous active
+  V2 executable has one verified rollback backup.
+- A local package/manifest was produced for installation, but source remains
+  uncommitted and unpushed. No tag, GitHub Release or public manifest changed.
+  The next external step requires an explicit user request.
 
 ### Published Latest: `1.14.0.0`
 

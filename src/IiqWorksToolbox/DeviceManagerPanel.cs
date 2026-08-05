@@ -47,6 +47,8 @@ namespace IiqWorksToolbox
         private readonly Button loadInstancesButton;
         private readonly Button loadUsersButton;
         private readonly DarkTabControl sections;
+        private readonly TableLayoutPanel rootLayout;
+        private readonly TableLayoutPanel connectionLayout;
         private TextBox overviewOutput;
         private TextBox reportOutput;
         private TextBox storageBox;
@@ -66,6 +68,40 @@ namespace IiqWorksToolbox
         private bool busy;
         private bool updatingSelectionControls;
 
+        internal bool LayoutStableForProbe
+        {
+            get
+            {
+                return rootLayout != null &&
+                    rootLayout.ClientSize.Width > 0 &&
+                    installStateLabel.Height >= installStateLabel.Font.Height &&
+                    trayStateLabel.Height >= trayStateLabel.Font.Height &&
+                    connectionStepLabel.Height >=
+                        connectionStepLabel.Font.Height &&
+                    openConsoleButton.Height >=
+                        openConsoleButton.Font.Height + 8 &&
+                    loadInstancesButton.Height >=
+                        loadInstancesButton.Font.Height + 6;
+            }
+        }
+
+        internal bool ReportActionsVisibleForProbe
+        {
+            get
+            {
+                return createReportButton != null &&
+                    createReportButton.Parent != null &&
+                    createReportButton.Visible &&
+                    createReportButton.Bounds.Bottom <=
+                        createReportButton.Parent.ClientSize.Height &&
+                    createReportButton.Parent.Parent != null &&
+                    createReportButton.Parent.Bounds.Bottom <=
+                        createReportButton.Parent.Parent.ClientSize.Height &&
+                    reportOutput != null &&
+                    reportOutput.ClientSize.Height >= 16;
+            }
+        }
+
         internal DeviceManagerPanel(Action<string, bool> report)
         {
             this.report = report;
@@ -77,7 +113,7 @@ namespace IiqWorksToolbox
             BackColor = ToolboxTheme.Window;
             Padding = new Padding(0);
 
-            var root = new TableLayoutPanel
+            rootLayout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 BackColor = ToolboxTheme.Window,
@@ -86,74 +122,108 @@ namespace IiqWorksToolbox
                 Padding = new Padding(0),
                 Margin = new Padding(0),
             };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 82));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            Controls.Add(root);
+            rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 82));
+            rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
+            rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            Controls.Add(rootLayout);
 
             var header = NewPanel(ToolboxTheme.Card);
-            header.Padding = new Padding(20, 12, 20, 10);
-            root.Controls.Add(header, 0, 0);
+            header.Padding = new Padding(0);
+            rootLayout.Controls.Add(header, 0, 0);
+
+            var headerLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 3,
+                RowCount = 2,
+                Padding = new Padding(20, 10, 20, 9),
+                Margin = Padding.Empty,
+            };
+            headerLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
+            headerLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 150F));
+            headerLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 122F));
+            headerLayout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 30F));
+            headerLayout.RowStyles.Add(
+                new RowStyle(SizeType.Percent, 100F));
+            header.Controls.Add(headerLayout);
 
             var title = NewLabel(
                 "KUKA.DeviceManager 设备诊断",
                 11F,
                 FontStyle.Bold,
                 ToolboxTheme.Text);
-            title.Location = new Point(20, 12);
-            title.AutoSize = true;
-            header.Controls.Add(title);
+            title.Dock = DockStyle.Fill;
+            title.AutoEllipsis = true;
+            title.TextAlign = ContentAlignment.MiddleLeft;
+            title.Margin = Padding.Empty;
+            headerLayout.Controls.Add(title, 0, 0);
+
+            var statusLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+            };
+            statusLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 60F));
+            statusLayout.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 40F));
+            headerLayout.Controls.Add(statusLayout, 0, 1);
 
             installStateLabel = NewLabel(
                 "正在检测官方控制台…",
                 8.4F,
                 FontStyle.Regular,
                 ToolboxTheme.Muted);
-            installStateLabel.Location = new Point(20, 43);
-            installStateLabel.AutoSize = true;
-            header.Controls.Add(installStateLabel);
+            installStateLabel.Dock = DockStyle.Fill;
+            installStateLabel.AutoEllipsis = true;
+            installStateLabel.TextAlign = ContentAlignment.MiddleLeft;
+            installStateLabel.Margin = Padding.Empty;
+            statusLayout.Controls.Add(installStateLabel, 0, 0);
 
             trayStateLabel = NewLabel(
                 string.Empty,
                 8.4F,
                 FontStyle.Bold,
                 ToolboxTheme.Muted);
-            trayStateLabel.Location = new Point(430, 43);
-            trayStateLabel.AutoSize = true;
-            header.Controls.Add(trayStateLabel);
+            trayStateLabel.Dock = DockStyle.Fill;
+            trayStateLabel.AutoEllipsis = true;
+            trayStateLabel.TextAlign = ContentAlignment.MiddleLeft;
+            trayStateLabel.Margin = Padding.Empty;
+            statusLayout.Controls.Add(trayStateLabel, 1, 0);
 
             openConsoleButton = NewButton("打开官方控制台", false);
-            openConsoleButton.Size = new Size(150, 38);
-            openConsoleButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            openConsoleButton.Location = new Point(710, 18);
+            openConsoleButton.Dock = DockStyle.Fill;
+            openConsoleButton.Margin = new Padding(0, 4, 10, 4);
             openConsoleButton.Click += delegate
             {
                 var result = service.OpenOfficialConsole();
                 Report(result.Message, result.Success);
                 RefreshStatus();
             };
-            header.Controls.Add(openConsoleButton);
+            headerLayout.Controls.Add(openConsoleButton, 1, 0);
+            headerLayout.SetRowSpan(openConsoleButton, 2);
 
             var refreshButton = NewButton("刷新状态", true);
-            refreshButton.Size = new Size(112, 38);
-            refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            refreshButton.Location = new Point(870, 18);
+            refreshButton.Dock = DockStyle.Fill;
+            refreshButton.Margin = new Padding(0, 4, 0, 4);
             refreshButton.Click += delegate { RefreshStatus(); };
-            header.Controls.Add(refreshButton);
-            header.Resize += delegate
-            {
-                refreshButton.Left = Math.Max(
-                    520,
-                    header.ClientSize.Width - refreshButton.Width - 20);
-                openConsoleButton.Left =
-                    refreshButton.Left - openConsoleButton.Width - 10;
-            };
+            headerLayout.Controls.Add(refreshButton, 2, 0);
+            headerLayout.SetRowSpan(refreshButton, 2);
 
             var connectionCard = NewPanel(ToolboxTheme.Card);
             connectionCard.Padding = new Padding(0);
-            root.Controls.Add(connectionCard, 0, 1);
+            rootLayout.Controls.Add(connectionCard, 0, 1);
 
-            var connectionLayout = new TableLayoutPanel
+            connectionLayout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 BackColor = Color.Transparent,
@@ -296,7 +366,7 @@ namespace IiqWorksToolbox
             credentialRow.Controls.Add(loadUsersButton, 4, 0);
 
             connectionStepLabel = NewLabel(
-                "步骤：选择主机 → 读取并选择实例 → 输入用户名和密码 → 验证",
+                "选择主机 → 读取实例 → 输入凭据 → 验证",
                 8.2F,
                 FontStyle.Bold,
                 ToolboxTheme.Accent);
@@ -321,7 +391,7 @@ namespace IiqWorksToolbox
             connectionLayout.Controls.Add(connectionFooter, 0, 4);
 
             var connectionHint = NewLabel(
-                "组账号使用精确小写名（如 administrator / operator）；个体用户可手工输入；连接信息只保留在当前窗口内。",
+                "组账号使用精确小写名（administrator / operator）；连接信息只保留在当前窗口内。",
                 8F,
                 FontStyle.Regular,
                 ToolboxTheme.Muted);
@@ -410,7 +480,7 @@ namespace IiqWorksToolbox
                 ItemSize = new Size(174, 38),
                 Padding = new Point(18, 6),
             };
-            root.Controls.Add(sections, 0, 2);
+            rootLayout.Controls.Add(sections, 0, 2);
 
             var overviewTab = NewTab("设备概览");
             var reportsTab = NewTab("诊断报告");
@@ -426,6 +496,8 @@ namespace IiqWorksToolbox
             RefreshStatus();
             DiscoverDevices(false);
             LoadCapabilities();
+            Resize += delegate { UpdateResponsiveLayout(); };
+            UpdateResponsiveLayout();
         }
 
         internal void ShowSection(int index)
@@ -517,8 +589,8 @@ namespace IiqWorksToolbox
         private TextBox BuildReportsPage(TabPage page)
         {
             var layout = NewPageLayout(3);
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 174));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 122));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             page.Controls.Add(layout);
 
@@ -532,17 +604,17 @@ namespace IiqWorksToolbox
                 BackColor = Color.Transparent,
                 ColumnCount = 1,
                 RowCount = 4,
-                Padding = new Padding(20, 9, 20, 8),
+                Padding = new Padding(20, 7, 20, 7),
                 Margin = new Padding(0),
             };
             formLayout.ColumnStyles.Add(
                 new ColumnStyle(SizeType.Percent, 100F));
             formLayout.RowStyles.Add(
-                new RowStyle(SizeType.Absolute, 28F));
+                new RowStyle(SizeType.Absolute, 24F));
             formLayout.RowStyles.Add(
-                new RowStyle(SizeType.Absolute, 38F));
+                new RowStyle(SizeType.Absolute, 30F));
             formLayout.RowStyles.Add(
-                new RowStyle(SizeType.Absolute, 38F));
+                new RowStyle(SizeType.Absolute, 30F));
             formLayout.RowStyles.Add(
                 new RowStyle(SizeType.Percent, 100F));
             formCard.Controls.Add(formLayout);
@@ -681,7 +753,7 @@ namespace IiqWorksToolbox
             reportOptionsRow.Controls.Add(dumpsBox, 1, 0);
 
             var hint = NewLabel(
-                "报告操作将在实例用户认证完成后接入；当前页不会创建或下载诊断包。",
+                "登录实例后可创建或下载诊断报告。",
                 8F,
                 FontStyle.Regular,
                 Color.FromArgb(245, 190, 67));
@@ -691,12 +763,12 @@ namespace IiqWorksToolbox
             reportOptionsRow.Controls.Add(hint, 2, 0);
 
             var actions = NewPanel(ToolboxTheme.Window);
-            actions.Padding = new Padding(0, 5, 0, 5);
+            actions.Padding = new Padding(0, 4, 0, 4);
             layout.Controls.Add(actions, 0, 1);
 
             showReportsButton = NewButton("读取报告列表", false);
-            showReportsButton.Location = new Point(0, 5);
-            showReportsButton.Size = new Size(148, 36);
+            showReportsButton.Location = new Point(0, 4);
+            showReportsButton.Size = new Size(148, 34);
             showReportsButton.Click += async delegate
             {
                 await ShowReportsAsync();
@@ -705,8 +777,8 @@ namespace IiqWorksToolbox
             actionButtons.Add(showReportsButton);
 
             createReportButton = NewButton("创建并下载诊断包", true);
-            createReportButton.Location = new Point(158, 5);
-            createReportButton.Size = new Size(184, 36);
+            createReportButton.Location = new Point(158, 4);
+            createReportButton.Size = new Size(184, 34);
             createReportButton.Click += async delegate
             {
                 await CreateReportAsync();
@@ -715,8 +787,8 @@ namespace IiqWorksToolbox
             actionButtons.Add(createReportButton);
 
             downloadReportsButton = NewButton("下载指定报告", false);
-            downloadReportsButton.Location = new Point(352, 5);
-            downloadReportsButton.Size = new Size(158, 36);
+            downloadReportsButton.Location = new Point(352, 4);
+            downloadReportsButton.Size = new Size(158, 34);
             downloadReportsButton.Click += async delegate
             {
                 await DownloadReportsAsync();
@@ -725,15 +797,15 @@ namespace IiqWorksToolbox
             actionButtons.Add(downloadReportsButton);
 
             var clearButton = NewButton("清空输出", false);
-            clearButton.Location = new Point(520, 5);
-            clearButton.Size = new Size(112, 36);
+            clearButton.Location = new Point(520, 4);
+            clearButton.Size = new Size(112, 34);
             clearButton.Click += delegate { reportOutput.Clear(); };
             actions.Controls.Add(clearButton);
 
             var output = NewOutput();
             output.Text =
-                "报告创建、列表和下载将在下一轮凭据认证切片中接入。\r\n" +
-                "当前所选实例仅用于确认目标；用户名和密码不会保存或写入日志。";
+                "先完成上方实例登录，再读取、创建或下载诊断报告。\r\n" +
+                "用户名和密码仅保留在当前窗口，不写入日志。";
             layout.Controls.Add(output, 0, 2);
             return output;
         }
@@ -939,6 +1011,7 @@ namespace IiqWorksToolbox
         {
             if (busy ||
                 !EnsureDependencyAvailable() ||
+                !ValidateCreateReportTarget() ||
                 !ValidateDestination())
             {
                 return;
@@ -967,14 +1040,17 @@ namespace IiqWorksToolbox
         private async Task DownloadReportsAsync()
         {
             if (busy ||
-                !EnsureDependencyAvailable() ||
-                !ValidateDestination())
+                !EnsureDependencyAvailable())
             {
                 return;
             }
             if (string.IsNullOrWhiteSpace(reportNamesBox.Text))
             {
                 Report("请先填写要下载的报告名。", false);
+                return;
+            }
+            if (!ValidateDestination())
+            {
                 return;
             }
 
@@ -1083,6 +1159,23 @@ namespace IiqWorksToolbox
                 IncludePerformanceLogs = performanceLogsBox.Checked,
                 IncludeDumps = dumpsBox.Checked,
             };
+        }
+
+        private bool ValidateCreateReportTarget()
+        {
+            if (string.IsNullOrWhiteSpace(storageBox.Text))
+            {
+                Report(
+                    "存储区 ID 不能为空，请刷新状态或填写有效的 Storage ID。",
+                    false);
+                return false;
+            }
+            if (SelectedControllerInstance() == null)
+            {
+                Report("请先读取并选择控制器实例。", false);
+                return false;
+            }
+            return true;
         }
 
         private bool ValidateDestination()
@@ -1500,8 +1593,9 @@ namespace IiqWorksToolbox
                 : BuildControllerSummary(instance);
             if (reportOutput != null)
             {
-                reportOutput.Text =
-                    "报告操作将在凭据认证切片中接入；当前不会执行报告命令。";
+                reportOutput.Text = instance == null
+                    ? "先读取并选择控制器实例，再完成登录。"
+                    : "实例已选择；完成登录后可读取、创建或下载诊断报告。";
             }
         }
 
@@ -1582,39 +1676,58 @@ namespace IiqWorksToolbox
             else if (!hasHost)
             {
                 connectionStepLabel.Text =
-                    "步骤：从 Controller Manager 列表选择主机。";
+                    "下一步：从 Controller Manager 列表选择主机。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
             else if (!hasInstance)
             {
                 connectionStepLabel.Text =
-                    "步骤：读取并明确选择一个控制器/VRC 实例。";
+                    "下一步：读取并选择控制器/VRC 实例。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
             else if (!hasUsername)
             {
                 connectionStepLabel.Text =
-                    "步骤：输入现场实际用户名；候选名不代表账号一定存在。";
+                    "下一步：输入设备上的实际用户名。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
             else if (!hasPassword)
             {
                 connectionStepLabel.Text =
-                    "步骤：输入设备密码，再点击“验证登录”。";
+                    "下一步：输入设备密码。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
             else if (!authenticated)
             {
                 connectionStepLabel.Text =
-                    "步骤：点击“验证登录”确认当前凭据。";
+                    "下一步：验证登录。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
             else
             {
                 connectionStepLabel.Text =
-                    "凭据已验证：可以读取实时状态或执行诊断报告操作。";
+                    "已验证：可以读取状态或执行诊断报告操作。";
                 connectionStepLabel.ForeColor = ToolboxTheme.Accent;
             }
+        }
+
+        private void UpdateResponsiveLayout()
+        {
+            if (rootLayout == null || connectionLayout == null)
+            {
+                return;
+            }
+
+            var compact = ClientSize.Height < 620;
+            rootLayout.RowStyles[0].Height = compact ? 70F : 82F;
+            rootLayout.RowStyles[1].Height = compact ? 158F : 184F;
+            connectionLayout.RowStyles[0].Height = compact ? 22F : 26F;
+            connectionLayout.RowStyles[1].Height = compact ? 34F : 40F;
+            connectionLayout.RowStyles[2].Height = compact ? 34F : 40F;
+            connectionLayout.RowStyles[3].Height = compact ? 24F : 28F;
+            sections.ItemSize = new Size(
+                compact ? 150 : 174,
+                compact ? 34 : 38);
         }
 
         private void ChooseDestination()

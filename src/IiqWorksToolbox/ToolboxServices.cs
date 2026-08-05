@@ -73,6 +73,8 @@ namespace IiqWorksToolbox
                         ReadRepositoryPackages(
                             status.Profiles,
                             status.ActiveProfile));
+                    status.LocalResources.AddRange(
+                        ReadLocalResources(status.RepositoryPackages));
                 }
                 catch (Exception ex)
                 {

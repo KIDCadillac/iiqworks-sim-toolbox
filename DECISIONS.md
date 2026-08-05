@@ -1,8 +1,83 @@
 # Decisions
 
-Last updated: 2026-08-03
+Last updated: 2026-08-05
 
 ## Active Technical Decisions
+
+### Responsive text and workspace summaries
+
+- Build the lower-left current-configuration summary with nested table layout,
+  one existing system-library folder icon and three short metadata lines.
+  Keep status in the header and remove redundant “workspace” prose.
+  - Reason: this component repeats on every page and must remain scannable at
+    the fixed rail width without overlapping or hiding the active profile.
+- At minimum window size, preserve actionable controls before large log/output
+  regions. DeviceManager may reduce header/connection row heights, but report
+  list/create/download/clear actions must remain visible.
+- Shorten redundant field labels (`Sim 安装目录`, `Cockpit <version> 服务`) and
+  stale instructional copy before relying on wrapping. Use single-line
+  ellipsis only for paths, identifiers and status output where full content is
+  still available through the underlying control.
+- Keep a deterministic offscreen `--minimum-window` screenshot mode and shell
+  geometry probes for every responsive layout change. It must not participate
+  in normal GUI single-instance activation or touch the user's visible window.
+
+### V2 icon-first configuration surface
+
+- Remove `repository` from visible top-level navigation while retaining its
+  semantic ID only as a compatibility redirect into configuration management.
+  - Reason: repository provenance is part of editing a configuration, not a
+    separate user task.
+- Use compact icon-only geometry for routine commands. Use equal-width
+  icon-plus-text segmented buttons for the two repository sources so `本地` and
+  `在线` remain immediately distinguishable without hovering.
+- Keep direct download and add-to-queue as adjacent but separate actions in the
+  online exact-version row. The queue action forwards all selected families and
+  their current exact versions into the existing batch manager; it must not
+  start a download or maintain a second queue.
+  - Reason: operators need to choose between immediate execution and composing
+    a larger batch without losing multi-selection or version intent.
+- Source all routine glyphs from the Windows `Segoe MDL2 Assets` icon library;
+  do not return to individually hand-drawn line icons. Keep selected and
+  unselected source states at identical dimensions and 1 px borders.
+- Do not replace decision-critical text with ambiguous icons. Resource data,
+  progress, errors and destructive/safety confirmations remain readable text.
+- Keep all Cockpit resource types in the configuration catalog and batch
+  download flow. Restrict only the KOP import/bind capability, not discovery or
+  download of Application, Bundle, Device Description, KIP, OS, Script, SWU or
+  VCMX resources.
+- Resolve exact-version details when the catalog lacks a filename for the
+  chosen version. Never reuse a latest-version filename for an older version.
+- Treat "local resources" and "installable KOP repository" as different
+  concepts. Build the local view offline from all Cockpit `Downloads` trees
+  plus the central `OptionPackages` repository, using the official Cockpit
+  index cache for type/name metadata and conservative extension inference only
+  when no cached entry matches.
+  - Reason: users need one inventory for Application, OS, KIP, SWU, VCMX and
+    KOP files even when Cockpit is closed; only the central verified KOP subset
+    is valid input to the Sim configuration transaction.
+- Group local rows by resource family and make the selected exact version an
+  explicit control. Keep a File Explorer affordance for the selected artifact.
+  Do not represent every version as an unrelated row or hide non-KOP files.
+
+### Borderless main-window interaction
+
+- Preserve the borderless visual shell without adding the native Windows
+  thick-frame style. Resolve all eight edge/corner hit targets in `WM_NCHITTEST`
+  with a logical 10 px grip scaled by the current monitor DPI, then run an
+  application-owned mouse-capture resize loop that updates `Bounds` and clamps
+  against `MinimumSize`/`MaximumSize`.
+- Register both the compact title strip and non-interactive header surfaces as
+  native caption drag targets; interactive buttons and selectors remain normal
+  child controls. Restore a maximized window beneath the pointer before the
+  native move loop starts.
+  - Reason: a visually borderless window must still support ordinary Windows
+    move and resize behavior at 150% scaling. `WS_THICKFRAME` introduces a
+    bright non-client strip, while `WM_NCHITTEST` without that style does not
+    start the Windows sizing loop on the target machine.
+- Size the default-width header from the right edge and use a compact geometry
+  below 1350 px. Keep profile/version/type identifiers readable before adding
+  decorative text, and show native scrollbars only for actual overflow.
 
 ### V1 freeze and V2 boundary
 
@@ -592,3 +667,92 @@ Last updated: 2026-08-03
 
 - Freeze V1. Future fixes, deployment and publication work target V2 only
   unless the user explicitly reverses this decision.
+
+## V2 Unified Resource Interaction Decisions
+
+### Make online KOP drag a complete guarded workflow
+
+- Dragging an online KOP into a configuration resolves the selected exact
+  version, downloads and validates it, imports it into the central repository,
+  plans prerequisites, obtains themed confirmation and binds it to the profile.
+- Reuse an exact local KOP when available. Keep verified downloaded/imported
+  artifacts after cancellation or a later failure so the operator can retry.
+- Non-KOP resource classes stay downloadable but cannot enter the KOP profile
+  lifecycle.
+  - Reason: users act on a resource, not on the implementation boundary between
+    Cockpit Downloads and the central KOP repository; safety still requires
+    exact identity checks and an explicit install confirmation.
+
+### Preserve exact-version state during online multi-selection
+
+- Use normal Ctrl/Shift row selection and batch-download every selected family
+  at its own currently selected exact version.
+- Refresh the local catalog after a successful download stage, including when
+  a subsequent optional import/install step does not complete.
+  - Reason: row selection must not collapse resource families back to latest,
+    and completed downloads are real local state that should become visible.
+
+### Keep catalog detail informative but offline-safe
+
+- Both sources expose a visible `Version / 版本` selector and a compact
+  `Description / 简介` card. Enrich local descriptions only from official
+  Cockpit index/detail caches already present on disk.
+- Use bilingual labels in both type filters while keeping canonical short type
+  names inside grid cells.
+  - Reason: the operator needs version control and package purpose before an
+    action, while local browsing must remain usable with Cockpit closed and
+    table columns must stay readable at the minimum window size.
+
+## KDM Reporting Argument Decisions
+
+### Follow the vendor's combined-option grammar
+
+- Pass every `kdmc` reporting value as one argument in `-name=value` form,
+  including Storage ID, controller instance identifiers, flags, destination,
+  report names, connection fields and timeout.
+- Encode report instance lists only as
+  `-target_instances=<id1;id2>`. Do not use
+  `-instance_identifiers=<id>` even though it appears beside historical aliases
+  in vendor help; that path is bound as `System.String[]` and rejects a normal
+  GUID string in KUKA.DeviceManager `1.3.0.4708`.
+  - Reason: `target_instances` is the vendor's explicit semicolon-delimited
+    string-list adapter and accepts both one and multiple selected instances.
+- Keep the canonical option names shown by the installed command help; aliases
+  in examples are evidence, not a reason to mix grammars.
+  - Reason: the old two-token form leaves a bare `-storageid` and the official
+    parser reports that its value was not specified. Fixing only Storage ID
+    would merely move the same failure to the next split option.
+
+### Preserve secrets and reject incomplete report requests locally
+
+- Do not trim a KDM password when constructing a report command. Continue to
+  quote it with the existing Windows argument transport and never expose it in
+  command results or audit logs.
+- Reject missing create-report Storage ID, selected instance or destination,
+  and missing download-report name/destination before starting `kdmc.exe`.
+  - Reason: whitespace may be part of a real password, while required report
+    target fields are product state and should produce a clear themed error
+    without invoking the vendor CLI or creating a destination directory.
+
+## V2 Single-Instance Startup Decisions
+
+### Redirect duplicate GUI launches to the primary window
+
+- Use a product-level, session-local named mutex to allow exactly one normal V2
+  GUI process. A secondary launch signals the primary and exits before creating
+  another main form.
+- Tag the primary Win32 window with a private property and use a named automatic
+  reset event as the startup-race fallback. Restore only minimized windows,
+  preserve maximized state and request foreground activation.
+  - Reason: process-name or title matching can select the wrong build/window,
+    while the mutex alone prevents duplication but cannot return the operator
+    to the existing window.
+
+### Keep automation and probes outside the GUI mutex
+
+- Screenshot rendering, update commands, deterministic self-tests and other
+  non-interactive command modes remain independently runnable.
+- Validate the mutex/event lifecycle through a unique-key cross-process probe,
+  including ownership release and reacquisition, without displaying a form.
+  - Reason: one interactive window prevents state/write conflicts, but blocking
+    isolated command workers would break CI, updater and diagnostic validation.
