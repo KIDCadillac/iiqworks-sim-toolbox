@@ -101,8 +101,9 @@ namespace IiqWorksToolbox
                 Multiline = true,
                 ReadOnly = true,
                 WordWrap = true,
-                ScrollBars = ScrollBars.Vertical,
+                ScrollBars = ScrollBars.None,
                 BorderStyle = BorderStyle.None,
+                TabStop = false,
                 AccessibleName = "消息内容",
             };
             Controls.Add(messageBox);
@@ -112,12 +113,17 @@ namespace IiqWorksToolbox
                 messageBox.Font,
                 new Size(messageBox.Width - 4, MaximumDialogHeight),
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPadding).Height;
+            var maximumMessageHeight = MinimumMessageHeight +
+                MaximumDialogHeight - MinimumDialogHeight;
             var messageHeight = Math.Max(
                 MinimumMessageHeight,
                 Math.Min(
-                    MinimumMessageHeight +
-                        MaximumDialogHeight - MinimumDialogHeight,
+                    maximumMessageHeight,
                     measuredMessageHeight + 8));
+            messageBox.ScrollBars = measuredMessageHeight + 8 >
+                maximumMessageHeight
+                    ? ScrollBars.Vertical
+                    : ScrollBars.None;
             var dialogHeight = MinimumDialogHeight +
                 messageHeight - MinimumMessageHeight;
             messageBox.Height = messageHeight;

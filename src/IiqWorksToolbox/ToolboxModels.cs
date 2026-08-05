@@ -865,7 +865,7 @@ namespace IiqWorksToolbox
 
         public override string ToString()
         {
-            return "Sim " + DisplayVersion;
+            return DisplayVersion;
         }
     }
 
@@ -1078,11 +1078,46 @@ namespace IiqWorksToolbox
         }
     }
 
+    /// <summary>
+    /// One exact local resource version. This catalog includes both the
+    /// installable KOP repository and the read-only Cockpit Downloads trees.
+    /// Only records explicitly marked as installable KOPs may be bound to a
+    /// Sim configuration.
+    /// </summary>
+    internal sealed class LocalResourceInfo
+    {
+        internal string ResourceType { get; set; }
+        internal string Identifier { get; set; }
+        internal string DisplayName { get; set; }
+        internal string Version { get; set; }
+        internal string LocalPath { get; set; }
+        internal string Sha256 { get; set; }
+        internal string Description { get; set; }
+        internal string Author { get; set; }
+        internal string ControllerCompatibility { get; set; }
+        internal string SimCompatibility { get; set; }
+        internal string Source { get; set; }
+        internal bool IsInstallableKop { get; set; }
+        internal bool IsLoadedByActiveProfile { get; set; }
+        internal string Error { get; set; }
+        internal List<string> ReferencedProfiles { get; private set; }
+
+        internal LocalResourceInfo()
+        {
+            ReferencedProfiles = new List<string>();
+        }
+    }
+
     internal sealed class ToolboxStatus
     {
         internal string ActiveProfile { get; set; }
         internal List<KopProfileInfo> Profiles { get; private set; }
         internal List<RepositoryPackageInfo> RepositoryPackages
+        {
+            get;
+            private set;
+        }
+        internal List<LocalResourceInfo> LocalResources
         {
             get;
             private set;
@@ -1097,6 +1132,7 @@ namespace IiqWorksToolbox
         {
             Profiles = new List<KopProfileInfo>();
             RepositoryPackages = new List<RepositoryPackageInfo>();
+            LocalResources = new List<LocalResourceInfo>();
             BlockingProcesses = new List<string>();
         }
     }

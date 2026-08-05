@@ -25,6 +25,37 @@ namespace IiqWorksToolbox
         private readonly TextBox repositoryText;
         private readonly TextBox cockpitServiceText;
         private readonly TableLayoutPanel pathTable;
+        private readonly Label descriptionLabel;
+        private readonly Label settingsPathLabel;
+
+        internal bool LayoutStableForProbe
+        {
+            get
+            {
+                if (pathTable == null)
+                {
+                    return false;
+                }
+
+                for (var row = 0; row < pathTable.RowCount; row++)
+                {
+                    var label = pathTable.GetControlFromPosition(0, row)
+                        as Label;
+                    if (label == null ||
+                        label.Height < label.Font.Height ||
+                        label.AutoSize ||
+                        !label.AutoEllipsis)
+                    {
+                        return false;
+                    }
+                }
+
+                return descriptionLabel != null &&
+                    descriptionLabel.Height >= descriptionLabel.Font.Height &&
+                    settingsPathLabel != null &&
+                    settingsPathLabel.Height >= settingsPathLabel.Font.Height;
+            }
+        }
 
         internal PathSettingsPanel(
             ToolboxPaths paths,
@@ -46,33 +77,34 @@ namespace IiqWorksToolbox
             title.AutoSize = true;
             Controls.Add(title);
 
-            var description = NewLabel(
+            descriptionLabel = NewLabel(
                 "优先自动检测；找不到时显示“未安装/未找到”，也可以手动指定路径。设置仅保存在本机。",
                 9F,
                 FontStyle.Regular,
                 MutedColor);
-            description.Location = new Point(20, 50);
-            description.AutoSize = true;
-            Controls.Add(description);
+            descriptionLabel.Location = new Point(20, 50);
+            descriptionLabel.Size = new Size(760, 24);
+            descriptionLabel.AutoEllipsis = true;
+            Controls.Add(descriptionLabel);
 
             pathTable = new TableLayoutPanel
             {
                 Location = new Point(18, 86),
                 Width = 720,
-                Height = 460,
+                Height = 400,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
                 ColumnCount = 4,
                 RowCount = 6,
                 BackColor = CardColor,
                 Padding = new Padding(14),
             };
-            pathTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+            pathTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 184));
             pathTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            pathTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
-            pathTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+            pathTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
+            pathTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72));
             for (var index = 0; index < 6; index++)
             {
-                pathTable.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+                pathTable.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
             }
             Controls.Add(pathTable);
 
@@ -86,7 +118,7 @@ namespace IiqWorksToolbox
             installRootText = AddPathRow(
                 pathTable,
                 1,
-                "iiQWorks.Sim 安装目录",
+                "Sim 安装目录",
                 paths.SimInstallRoot,
                 paths.SimInstalled,
                 false);
@@ -114,35 +146,34 @@ namespace IiqWorksToolbox
             cockpitServiceText = AddPathRow(
                 pathTable,
                 5,
-                "iiQWorks.Cockpit " +
-                    (string.IsNullOrWhiteSpace(paths.CockpitProductVersion)
-                        ? "未安装"
-                        : paths.CockpitProductVersion) +
-                    " 后台服务",
+                string.IsNullOrWhiteSpace(paths.CockpitProductVersion)
+                    ? "Cockpit 服务（未安装）"
+                    : "Cockpit " + paths.CockpitProductVersion + " 服务",
                 paths.CockpitServicePath,
                 paths.CockpitInstalled,
                 true);
 
             var save = NewButton("保存并重新启动工具箱", true);
-            save.Location = new Point(18, 570);
+            save.Location = new Point(18, 510);
             save.Size = new Size(220, 42);
             save.Click += delegate { SaveAndRestart(); };
             Controls.Add(save);
 
             var reset = NewButton("恢复自动检测", false);
-            reset.Location = new Point(250, 570);
+            reset.Location = new Point(250, 510);
             reset.Size = new Size(170, 42);
             reset.Click += delegate { ResetAndRestart(); };
             Controls.Add(reset);
 
-            var settings = NewLabel(
+            settingsPathLabel = NewLabel(
                 "设置文件：" + paths.SettingsPath,
                 8.3F,
                 FontStyle.Regular,
                 MutedColor);
-            settings.Location = new Point(20, 630);
-            settings.AutoSize = true;
-            Controls.Add(settings);
+            settingsPathLabel.Location = new Point(20, 568);
+            settingsPathLabel.Size = new Size(760, 24);
+            settingsPathLabel.AutoEllipsis = true;
+            Controls.Add(settingsPathLabel);
         }
 
         protected override void OnLayout(LayoutEventArgs e)
@@ -151,6 +182,18 @@ namespace IiqWorksToolbox
             if (pathTable != null)
             {
                 pathTable.Width = Math.Max(680, ClientSize.Width - 36);
+                if (descriptionLabel != null)
+                {
+                    descriptionLabel.Width = Math.Max(
+                        320,
+                        ClientSize.Width - descriptionLabel.Left - 18);
+                }
+                if (settingsPathLabel != null)
+                {
+                    settingsPathLabel.Width = Math.Max(
+                        320,
+                        ClientSize.Width - settingsPathLabel.Left - 18);
+                }
             }
         }
 
@@ -165,13 +208,16 @@ namespace IiqWorksToolbox
             var name = NewLabel(label, 9F, FontStyle.Bold, TextColor);
             name.Dock = DockStyle.Fill;
             name.TextAlign = ContentAlignment.MiddleLeft;
+            name.AutoEllipsis = true;
+            name.UseMnemonic = false;
+            name.Padding = new Padding(0, 0, 8, 0);
             table.Controls.Add(name, 0, row);
 
             var text = new TextBox
             {
                 Text = value ?? string.Empty,
                 Dock = DockStyle.Fill,
-                Margin = new Padding(4, 19, 8, 8),
+                Margin = new Padding(4, 15, 8, 10),
                 BackColor = Color.FromArgb(17, 22, 29),
                 ForeColor = TextColor,
                 BorderStyle = BorderStyle.FixedSingle,
@@ -189,7 +235,7 @@ namespace IiqWorksToolbox
 
             var browse = NewButton("选择", false);
             browse.Dock = DockStyle.Fill;
-            browse.Margin = new Padding(5, 14, 5, 14);
+            browse.Margin = new Padding(5, 10, 5, 10);
             browse.Click += delegate
             {
                 BrowsePath(text, filePicker);

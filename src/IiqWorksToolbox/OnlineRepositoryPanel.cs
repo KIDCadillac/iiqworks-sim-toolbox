@@ -34,6 +34,8 @@ namespace IiqWorksToolbox
 
         private readonly ToolboxService service;
         private readonly Action<string, bool> report;
+        private readonly Action returnToConfiguration;
+        private readonly ToolTip actionToolTip;
         private readonly Label connectionState;
         private readonly TextBox filterBox;
         private readonly DarkComboBox typeFilterBox;
@@ -60,10 +62,20 @@ namespace IiqWorksToolbox
 
         internal OnlineRepositoryPanel(
             ToolboxService service,
-            Action<string, bool> report)
+            Action<string, bool> report,
+            Action returnToConfiguration = null)
         {
             this.service = service;
             this.report = report;
+            this.returnToConfiguration = returnToConfiguration;
+            actionToolTip = new ToolTip
+            {
+                AutomaticDelay = 250,
+                AutoPopDelay = 7000,
+                InitialDelay = 250,
+                ReshowDelay = 80,
+                ShowAlways = true,
+            };
             catalog = new List<CockpitCatalogItem>();
             queue = new List<CockpitDownloadSelection>();
             Dock = DockStyle.Fill;
@@ -75,13 +87,12 @@ namespace IiqWorksToolbox
                 Dock = DockStyle.Fill,
                 BackColor = WindowColor,
                 ColumnCount = 1,
-                RowCount = 4,
+                RowCount = 3,
                 Padding = new Padding(0),
             };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 64));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 36));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             Controls.Add(root);
 
             var header = NewPanel(CardColor);
@@ -93,43 +104,72 @@ namespace IiqWorksToolbox
                 11F,
                 FontStyle.Bold,
                 TextColor);
-            title.Location = new Point(18, 12);
+            title.Location = new Point(
+                returnToConfiguration == null ? 18 : 62,
+                10);
             title.AutoSize = true;
             header.Controls.Add(title);
 
+            if (returnToConfiguration != null)
+            {
+                var backButton = NewButton(string.Empty, false);
+                ToolboxTheme.ApplyCompactIconButton(
+                    backButton,
+                    ToolboxIconKind.Back,
+                    "返回配置管理");
+                backButton.Location = new Point(14, 12);
+                backButton.Size = new Size(36, 36);
+                backButton.Click += delegate { returnToConfiguration(); };
+                actionToolTip.SetToolTip(backButton, "返回配置管理");
+                header.Controls.Add(backButton);
+            }
+
             connectionState = NewLabel(
-                "工具箱会按需启动 Cockpit 后台服务；不读取或保存登录凭据。",
+                string.Empty,
                 8.4F,
                 FontStyle.Regular,
                 MutedColor);
-            connectionState.Location = new Point(18, 41);
+            connectionState.Location = new Point(
+                returnToConfiguration == null ? 18 : 62,
+                36);
             connectionState.AutoSize = true;
             header.Controls.Add(connectionState);
 
-            loginButton = NewButton("启动并登录", false);
+            loginButton = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                loginButton,
+                ToolboxIconKind.Login,
+                "启动并登录");
             loginButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            loginButton.Size = new Size(154, 38);
-            loginButton.Location = new Point(594, 16);
+            loginButton.Size = new Size(38, 38);
+            loginButton.Location = new Point(806, 13);
             loginButton.Click += async delegate
             {
                 await LoginAsync();
             };
+            actionToolTip.SetToolTip(loginButton, "启动并登录");
             header.Controls.Add(loginButton);
 
-            refreshButton = NewButton("刷新在线目录", true);
+            refreshButton = NewButton(string.Empty, true);
+            ToolboxTheme.ApplyCompactIconButton(
+                refreshButton,
+                ToolboxIconKind.Refresh,
+                "刷新在线目录",
+                true);
             refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            refreshButton.Size = new Size(132, 38);
-            refreshButton.Location = new Point(760, 16);
+            refreshButton.Size = new Size(38, 38);
+            refreshButton.Location = new Point(852, 13);
             refreshButton.Click += async delegate { await RefreshAsync(); };
+            actionToolTip.SetToolTip(refreshButton, "刷新在线目录");
             header.Controls.Add(refreshButton);
             header.Resize += delegate
             {
                 refreshButton.Left = Math.Max(
-                    710,
+                    120,
                     header.ClientSize.Width - refreshButton.Width - 18);
                 loginButton.Left = refreshButton.Left -
                     loginButton.Width -
-                    12;
+                    8;
             };
 
             var catalogSplit = new SplitContainer
@@ -221,9 +261,9 @@ namespace IiqWorksToolbox
             packageGrid = NewGrid();
             packageGrid.Dock = DockStyle.Fill;
             packageGrid.Margin = new Padding(0);
-            packageGrid.Columns.Add(NewTextColumn("displayName", "软件包", 270));
+            packageGrid.Columns.Add(NewTextColumn("displayName", "软件包", 238));
             packageGrid.Columns.Add(NewTextColumn("version", "最新版本", 105));
-            packageGrid.Columns.Add(NewTextColumn("type", "类型", 72));
+            packageGrid.Columns.Add(NewTextColumn("type", "类型", 104));
             packageGrid.SelectionChanged += async delegate
             {
                 await LoadSelectedPackageAsync();
@@ -250,7 +290,7 @@ namespace IiqWorksToolbox
             rightCard.Controls.Add(detailLayout);
 
             var versionTitle = NewLabel(
-                "选择要下载的精确版本",
+                "精确版本",
                 9.2F,
                 FontStyle.Bold,
                 TextColor);
@@ -276,10 +316,17 @@ namespace IiqWorksToolbox
             };
             detailLayout.Controls.Add(versionList, 0, 1);
 
-            addButton = NewButton("加入批量下载队列", true);
-            addButton.Dock = DockStyle.Fill;
+            addButton = NewButton(string.Empty, true);
+            ToolboxTheme.ApplyCompactIconButton(
+                addButton,
+                ToolboxIconKind.Queue,
+                "加入批量下载队列",
+                true);
+            addButton.Dock = DockStyle.Right;
+            addButton.Size = new Size(38, 34);
             addButton.Margin = new Padding(0, 6, 0, 0);
             addButton.Click += delegate { AddCheckedVersionsToQueue(); };
+            actionToolTip.SetToolTip(addButton, "加入批量下载队列");
             detailLayout.Controls.Add(addButton, 0, 2);
 
             detailBox = new RichTextBox
@@ -293,7 +340,7 @@ namespace IiqWorksToolbox
                 ForeColor = TextColor,
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Microsoft YaHei UI", 8.5F),
-                Text = "选择软件包后显示描述、文档、精确版本和 KRC / iiQWorks.Sim 依赖范围。",
+                Text = string.Empty,
             };
             detailBox.Margin = new Padding(0, 8, 0, 0);
             detailLayout.Controls.Add(detailBox, 0, 3);
@@ -330,27 +377,47 @@ namespace IiqWorksToolbox
             };
             queueCard.Controls.Add(actions);
 
-            downloadButton = NewButton("开始批量下载", true);
-            downloadButton.Size = new Size(150, 34);
+            downloadButton = NewButton(string.Empty, true);
+            ToolboxTheme.ApplyCompactIconButton(
+                downloadButton,
+                ToolboxIconKind.Download,
+                "开始批量下载",
+                true);
+            downloadButton.Size = new Size(38, 34);
             downloadButton.Click += async delegate { await DownloadQueueAsync(); };
+            actionToolTip.SetToolTip(downloadButton, "开始批量下载");
             actions.Controls.Add(downloadButton);
 
-            var remove = NewButton("移除所选", false);
-            remove.Size = new Size(108, 34);
+            var remove = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                remove,
+                ToolboxIconKind.Trash,
+                "移除所选任务");
+            remove.Size = new Size(38, 34);
             remove.Click += delegate { RemoveSelectedQueueItem(); };
+            actionToolTip.SetToolTip(remove, "移除所选任务");
             actions.Controls.Add(remove);
 
-            var clear = NewButton("清空队列", false);
-            clear.Size = new Size(108, 34);
+            var clear = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                clear,
+                ToolboxIconKind.Clear,
+                "清空队列");
+            clear.Size = new Size(38, 34);
             clear.Click += delegate
             {
                 queue.Clear();
                 RefreshQueueGrid();
             };
+            actionToolTip.SetToolTip(clear, "清空队列");
             actions.Controls.Add(clear);
 
-            cancelButton = NewButton("取消下载", false);
-            cancelButton.Size = new Size(108, 34);
+            cancelButton = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                cancelButton,
+                ToolboxIconKind.Cancel,
+                "取消下载");
+            cancelButton.Size = new Size(38, 34);
             cancelButton.Enabled = false;
             cancelButton.Click += delegate
             {
@@ -364,6 +431,7 @@ namespace IiqWorksToolbox
                     downloadCancellation.Cancel();
                 }
             };
+            actionToolTip.SetToolTip(cancelButton, "取消下载");
             actions.Controls.Add(cancelButton);
 
             progressLabel = NewLabel(
@@ -391,14 +459,6 @@ namespace IiqWorksToolbox
             progressTrack.Controls.Add(progressFill);
             queueCard.Controls.Add(progressTrack);
 
-            var footer = NewLabel(
-                "下载文件由 Cockpit 写入其官方 Downloads 目录；工具只排队并校验，不自动安装。",
-                8F,
-                FontStyle.Regular,
-                MutedColor);
-            footer.Dock = DockStyle.Fill;
-            footer.TextAlign = ContentAlignment.MiddleLeft;
-            root.Controls.Add(footer, 0, 3);
             UpdateDependencyState();
         }
 
@@ -487,32 +547,35 @@ namespace IiqWorksToolbox
 
         private void UpdateLoginButton()
         {
+            loginButton.Text = string.Empty;
+            string hint;
             if (previewMode)
             {
-                loginButton.Text = "预览模式";
+                hint = "预览模式";
                 loginButton.Enabled = false;
-                return;
             }
-            if (!service.Paths.CockpitFeatureAvailable)
+            else if (!service.Paths.CockpitFeatureAvailable)
             {
-                loginButton.Text = "Cockpit 未安装";
+                hint = "Cockpit 未安装";
                 loginButton.Enabled = false;
-                return;
             }
-            if (snapshot != null && snapshot.LoggedIn)
+            else if (snapshot != null && snapshot.LoggedIn)
             {
-                loginButton.Text = "Cockpit 已登录";
+                hint = "Cockpit 已登录";
                 loginButton.Enabled = false;
-                return;
             }
-            if (snapshot != null && snapshot.ServiceAvailable)
+            else if (snapshot != null && snapshot.ServiceAvailable)
             {
-                loginButton.Text = "浏览器授权";
+                hint = "浏览器授权";
                 loginButton.Enabled = true;
-                return;
             }
-            loginButton.Text = "启动并登录";
-            loginButton.Enabled = true;
+            else
+            {
+                hint = "启动并登录";
+                loginButton.Enabled = true;
+            }
+            loginButton.AccessibleDescription = hint;
+            actionToolTip.SetToolTip(loginButton, hint);
         }
 
         internal void LoadPreviewData()
@@ -652,6 +715,53 @@ namespace IiqWorksToolbox
             get { return downloadButton.Enabled; }
         }
 
+        internal int QueuedDownloadCountForTesting
+        {
+            get { return queue.Count; }
+        }
+
+        internal int EnqueueSelections(
+            IEnumerable<CockpitDownloadSelection> selections)
+        {
+            var added = 0;
+            foreach (var selection in selections ??
+                Enumerable.Empty<CockpitDownloadSelection>())
+            {
+                if (selection == null ||
+                    string.IsNullOrWhiteSpace(selection.Identifier) ||
+                    string.IsNullOrWhiteSpace(selection.Version) ||
+                    queue.Any(existing =>
+                        string.Equals(
+                            existing.Identifier,
+                            selection.Identifier,
+                            StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(
+                            existing.Version,
+                            selection.Version,
+                            StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+                queue.Add(new CockpitDownloadSelection
+                {
+                    Identifier = selection.Identifier,
+                    DisplayName = selection.DisplayName,
+                    Version = selection.Version,
+                    Type = selection.Type,
+                    FileName = selection.FileName,
+                    Tags = selection.Tags == null
+                        ? new string[0]
+                        : selection.Tags.ToArray(),
+                });
+                added++;
+            }
+            if (added > 0)
+            {
+                RefreshQueueGrid();
+            }
+            return added;
+        }
+
         private void RefreshTypeFilter()
         {
             var selectedType = SelectedPackageType();
@@ -779,7 +889,7 @@ namespace IiqWorksToolbox
             suppressVersionEvents = false;
             if (item == null)
             {
-                detailBox.Text = "请选择一个软件包以查看介绍和精确版本。";
+                detailBox.Clear();
                 return;
             }
             await LoadSelectedPackageDetailsAsync();
@@ -849,21 +959,8 @@ namespace IiqWorksToolbox
                 report("请勾选至少一个精确版本。", false);
                 return;
             }
-            foreach (var version in versions)
-            {
-                if (queue.Any(existing =>
-                    string.Equals(
-                        existing.Identifier,
-                        item.Identifier,
-                        StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(
-                        existing.Version,
-                        version,
-                        StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-                queue.Add(new CockpitDownloadSelection
+            var added = EnqueueSelections(versions.Select(version =>
+                new CockpitDownloadSelection
                 {
                     Identifier = item.Identifier,
                     DisplayName = item.DisplayName,
@@ -871,22 +968,28 @@ namespace IiqWorksToolbox
                     Type = item.Type,
                     FileName = BuildVersionFileName(item, version),
                     Tags = item.Tags,
-                });
-            }
-            RefreshQueueGrid();
-            report("已加入批量下载队列；同一软件包可同时选择多个版本。", true);
+                }));
+            report(
+                added > 0
+                    ? "已加入批量下载队列：" + added + " 项。"
+                    : "所选精确版本已在下载队列中。",
+                true);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && downloadCancellation != null)
+            if (disposing)
             {
-                try
+                actionToolTip.Dispose();
+                if (downloadCancellation != null)
                 {
-                    downloadCancellation.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
+                    try
+                    {
+                        downloadCancellation.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
                 }
             }
             base.Dispose(disposing);
@@ -1093,15 +1196,17 @@ namespace IiqWorksToolbox
                 ? null
                 : paths.CockpitProductVersion;
             connectionState.Text = available
-                ? "iiQWorks.Cockpit " + (version ?? "已安装") +
-                  " 已安装；登录与下载由 Cockpit 官方后台服务完成。"
-                : "未安装 iiQWorks.Cockpit 1.4：在线目录、登录和批量下载不可用。";
+                ? "Cockpit " + (version ?? "已安装") + " · 可用"
+                : "Cockpit 1.4 · 未安装";
             connectionState.ForeColor = available
                 ? SuccessColor
                 : WarningColor;
-            loginButton.Text = available
+            loginButton.Text = string.Empty;
+            var loginHint = available
                 ? "启动并登录"
                 : "Cockpit 未安装";
+            loginButton.AccessibleDescription = loginHint;
+            actionToolTip.SetToolTip(loginButton, loginHint);
             loginButton.Enabled = available;
             refreshButton.Enabled = available;
             addButton.Enabled = available;

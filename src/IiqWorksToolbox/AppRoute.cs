@@ -27,26 +27,36 @@ namespace IiqWorksToolbox
         internal static readonly AppRoute Repository = new AppRoute(
             RepositoryId,
             "仓库",
-            "浏览本地与在线软件包资源。",
-            2);
+            "兼容旧版仓库入口。",
+            99);
 
         internal static readonly AppRoute Diagnostics = new AppRoute(
             DiagnosticsId,
             "诊断中心",
             "检查设备、运行状态与诊断信息。",
-            3);
+            2);
 
         internal static readonly AppRoute Licensing = new AppRoute(
             LicensingId,
             "许可证",
             "查看许可证状态并执行受保护的许可证操作。",
-            4);
+            3);
 
         internal static readonly AppRoute Settings = new AppRoute(
             SettingsId,
             "设置",
             "配置路径、版本与工具行为。",
-            5);
+            4);
+
+        private static readonly IReadOnlyList<AppRoute> VisibleRoutes =
+            Array.AsReadOnly(new[]
+            {
+                ConfigurationSwitch,
+                Configuration,
+                Diagnostics,
+                Licensing,
+                Settings,
+            });
 
         private static readonly IReadOnlyList<AppRoute> DefinedRoutes =
             Array.AsReadOnly(new[]
@@ -78,7 +88,7 @@ namespace IiqWorksToolbox
 
         internal static IReadOnlyList<AppRoute> All
         {
-            get { return DefinedRoutes; }
+            get { return VisibleRoutes; }
         }
 
         internal static AppRoute Find(string id)

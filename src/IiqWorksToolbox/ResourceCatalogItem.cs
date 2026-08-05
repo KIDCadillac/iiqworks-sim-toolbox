@@ -71,6 +71,7 @@ namespace IiqWorksToolbox
             string controllerCompatibility,
             string simCompatibility,
             bool isBoundToActiveConfiguration,
+            bool canBindToConfiguration,
             string errorCode,
             IEnumerable<string> availableVersions,
             IEnumerable<string> tags,
@@ -92,6 +93,7 @@ namespace IiqWorksToolbox
             SimCompatibility = CleanDisplayText(simCompatibility, 512);
             IsBoundToActiveConfiguration =
                 isBoundToActiveConfiguration;
+            CanBindToConfiguration = canBindToConfiguration;
             ErrorCode = CleanCode(errorCode);
             AvailableVersions = CopyStrings(availableVersions, 64);
             Tags = CopyStrings(tags, 128);
@@ -131,6 +133,7 @@ namespace IiqWorksToolbox
         internal string ControllerCompatibility { get; private set; }
         internal string SimCompatibility { get; private set; }
         internal bool IsBoundToActiveConfiguration { get; private set; }
+        internal bool CanBindToConfiguration { get; private set; }
         internal string ErrorCode { get; private set; }
         internal ReadOnlyCollection<string> AvailableVersions
         {
@@ -207,6 +210,70 @@ namespace IiqWorksToolbox
                 source.ControllerCompatibility,
                 source.SimCompatibility,
                 source.IsLoadedByActiveProfile,
+                string.IsNullOrEmpty(errorCode),
+                errorCode,
+                new[] { version },
+                null,
+                source.ReferencedProfiles,
+                null);
+        }
+
+        internal static ResourceCatalogItem FromLocalResource(
+            LocalResourceInfo source)
+        {
+            if (source == null)
+            {
+                throw new ArgumentNullException("source");
+            }
+
+            var identifier = NormalizeIdentity(source.Identifier, 256);
+            var version = NormalizeIdentity(source.Version, 64);
+            var resourceType = CleanDisplayText(
+                source.ResourceType,
+                64);
+            if (string.IsNullOrEmpty(resourceType))
+            {
+                resourceType = "unknown";
+            }
+            var displayName = CleanDisplayText(source.DisplayName, 256);
+            if (string.IsNullOrEmpty(displayName))
+            {
+                displayName = identifier;
+            }
+            var invalidIdentity = string.IsNullOrEmpty(identifier) ||
+                string.IsNullOrEmpty(version);
+            var sourceError = !string.IsNullOrWhiteSpace(source.Error);
+            var errorCode = invalidIdentity
+                ? "catalog.identity-invalid"
+                : sourceError
+                    ? "catalog.local-record-error"
+                    : string.Empty;
+            var lifecycle = !string.IsNullOrEmpty(errorCode)
+                ? ResourceLifecycleState.Error
+                : source.IsLoadedByActiveProfile
+                    ? ResourceLifecycleState.BoundToActiveConfiguration
+                    : ResourceLifecycleState.LocalReady;
+            var canBind = source.IsInstallableKop &&
+                string.Equals(
+                    resourceType,
+                    KopResourceType,
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.IsNullOrEmpty(errorCode);
+
+            return new ResourceCatalogItem(
+                ResourceCatalogSource.Local,
+                lifecycle,
+                resourceType,
+                identifier,
+                displayName,
+                version,
+                source.Sha256,
+                source.Description,
+                source.Author,
+                source.ControllerCompatibility,
+                source.SimCompatibility,
+                source.IsLoadedByActiveProfile,
+                canBind,
                 errorCode,
                 new[] { version },
                 null,
@@ -304,6 +371,7 @@ namespace IiqWorksToolbox
                 string.Empty,
                 string.Empty,
                 false,
+                false,
                 errorCode,
                 versions,
                 source.Tags,
@@ -383,6 +451,7 @@ namespace IiqWorksToolbox
                 ControllerCompatibility,
                 SimCompatibility,
                 IsBoundToActiveConfiguration ? "1" : "0",
+                CanBindToConfiguration ? "1" : "0",
                 ErrorCode,
                 string.Join("\u001e", AvailableVersions),
                 string.Join("\u001e", Tags),

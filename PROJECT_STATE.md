@@ -1,11 +1,11 @@
 # Project State
 
-Last updated: 2026-08-03
+Last updated: 2026-08-05
 
 ## Current Position
 
 - Repository: `KIDCadillac/iiqworks-sim-toolbox`
-- Current working branch: `main`
+- Current working branch: `codex/v2-icon-ui-polish`
 - Frozen V1 branch: `codex/v1-freeze`
 - Pre-freeze parent: `cac0cb2a2d6e9cc90a039af59ab7a6778aecca01`
 - Frozen V1 milestone: `1.12.1.0`
@@ -31,8 +31,264 @@ Last updated: 2026-08-03
 - V2 Preview `v1.13.0.0-preview.1` is public as a GitHub Prerelease. Its ZIP
   was downloaded back from the draft release and passed exact size/hash,
   checksum-file and isolated package smoke verification before publication.
-- At the user's request, a test copy is installed separately as `V2 Preview`;
-  it does not overwrite the existing V1 executable or shortcut target.
+- At the user's request, the local V2 icon-first candidate now replaces the
+  previous V2 Preview installation. The local V1 installation and its desktop
+  and Start Menu shortcuts were removed to the Recycle Bin; the frozen V1
+  source branch/tag and shared toolbox data remain intact.
+
+## Local V2 Online Queue Shortcut
+
+- `配置管理 > 在线` now places a dedicated system-icon queue button directly
+  beside the immediate-download button. It transfers every Ctrl/Shift-selected
+  resource with its currently selected exact version into the existing batch
+  download queue; it does not create a second queue implementation.
+- Queue insertion is centralized in `OnlineRepositoryPanel`, validates required
+  identity/version fields, clones mutable tags and deduplicates
+  identifier-plus-version case-insensitively. Repeated clicks report that the
+  exact versions are already queued.
+- The compiled workbench probe performs the real button click with two selected
+  rows, verifies two shared-queue entries, verifies duplicate rejection and
+  proves `0` preview network calls and `0` configuration mutations.
+- Release build is `0` warnings / `0` errors; deterministic suite is `136/136`.
+  The final offscreen online render is local-only under the current UI audit
+  session. This queue shortcut is now included in the active local V2; GitHub
+  release and update manifests were not changed.
+
+## Local V2 KDM Report Instance-List Fix
+
+- A real create-report attempt exposed the second vendor argument defect:
+  `-instance_identifiers=<single-id>` is bound by `kdmc.exe` as
+  `System.String[]` and rejects a normal GUID string before report creation.
+- Read-only help from installed KUKA.DeviceManager `1.3.0.4708` identifies
+  `-target_instances` as the string-list input and requires multiple IDs to be
+  separated by `;`. V2 now sends one combined
+  `-target_instances=<id1;id2>` argument and no longer emits
+  `-instance_identifiers`.
+- The fake `kdmc.exe` process regression now requires the new canonical option,
+  transports two synthetic IDs through the real Windows argument boundary and
+  rejects the obsolete option. No controller was contacted and no diagnostic
+  report was created during verification.
+- Release build is `0` warnings / `0` errors; the workbench probe passed five
+  consecutive runs and the deterministic suite is `136/136`.
+- The user-authorized silent replacement is complete. Active V2 is `849408`
+  bytes with SHA-256
+  `827EBC136B813FA06FC32182E18395F6B296D7335A1BD5EF588B353104DA831E`;
+  the installed KDM fake-CLI, workbench and shell probes pass. No GUI was
+  launched and the desktop retains one existing V2 shortcut.
+- Verified rollback executable:
+  `IiqWorksToolbox-V2-Preview.before-kdmc-target-instances.20260805-140912.exe`
+  under the shared local deployment-backup directory. This fix is included in
+  the current source-branch upload; no tag, GitHub Release or update manifest
+  is changed.
+
+## Local V2 UI Layout Polish
+
+- The repeated lower-left workspace card is rebuilt as a compact current-
+  configuration summary using the existing Windows system icon library. It
+  now has a clear title/status row, a readable profile name, full Sim version
+  and compact configured/local counts instead of four equally weighted,
+  cramped absolute-position labels.
+- Minimum-window layouts were audited offscreen across configuration switch,
+  configuration management, online resources, diagnostics, reports, license
+  and settings. Settings labels no longer force `iiQWorks.Cockpit` or the Sim
+  install label into broken multi-line text; configuration and online grids
+  reserve readable widths for version/type/status data.
+- DeviceManager header and connection content now use table layouts rather
+  than mutually anchored absolute labels. Its compact-height mode preserves
+  the report form and all four report action buttons at `1160 x 680`.
+  Obsolete “not implemented” report guidance was replaced with the real
+  authenticated workflow.
+- The About dialog's fourth feature line is no longer clipped. The shared
+  footer status uses overflow ellipsis instead of painting toward the VC stop
+  control.
+- A hidden `--minimum-window` screenshot switch and shell-probe invariants now
+  cover the navigation summary, settings labels and diagnostic report action
+  visibility. Release build is `0` warnings / `0` errors; deterministic suite
+  is `135/135`; packaged shell and workbench probes pass.
+- Current local ZIP is
+  `dist/IiqWorksToolbox-V2-Preview-1.14.0.0.zip`, `331354` bytes, SHA-256
+  `E05589B1984AC2B30E71957BF4B6182BAF95F1F1E2C5372133ACFC888488EBCC`.
+  Release EXE is `849408` bytes, SHA-256
+  `827EBC136B813FA06FC32182E18395F6B296D7335A1BD5EF588B353104DA831E`.
+- The user-authorized candidate is installed without launching or foregrounding
+  the GUI. Source remains uncommitted/unpushed and no GitHub release or update
+  manifest changed.
+
+## Local V2 Single-Instance Startup Fix
+
+- Normal GUI startup is now product-level single-instance within the current
+  Windows session. The first process owns a named mutex and listens on a named
+  activation event; a second launch signals it and exits before constructing a
+  second `MainForm`.
+- The primary window is tagged with a private Win32 property so a secondary
+  launch can find the exact V2 window without matching titles or guessing a
+  process path. A minimized window is restored; an already visible/maximized
+  window keeps its state and is brought to the foreground. The event listener
+  is the race-safe fallback while the first window is still starting.
+- Screenshot, update, diagnostic and other command-line probes bypass the GUI
+  single-instance gate and remain independently runnable.
+- A deterministic cross-process probe proves primary ownership, secondary
+  rejection, exactly one activation signal, clean secondary exit and mutex
+  reacquisition after the primary exits. It opens no visible window.
+- Verification: Release build is `0` warnings / `0` errors; full suite is
+  `135/135`; source and installed single-instance probes pass; installed KDM
+  report transport and V2 workbench probes remain green.
+- V2 `1.14.0.0` was silently replaced without launching the GUI. Installed EXE
+  size is `841216` bytes and SHA-256 is
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+  The local ZIP size is `328808` bytes and SHA-256 is
+  `6B5D9F3283B9B2F6DC07877831316E35A551213AA8FEA97BA3045A539F307FEB`.
+- Source remains uncommitted and unpushed. No GitHub Release or update manifest
+  changed; V1 remains out of scope.
+
+## Local V2 KDM Report Argument Fix
+
+- The reported diagnostic-package failure was reproduced from its exact vendor
+  error: `The value of the argument 'storageid' was not specified.`
+- Read-only `kdmc.exe` command help confirms that reporting options must be
+  transported as one `name=value` argument, for example
+  `-storageid=KUKA-DATA`, `-target_instances=<id1;id2>` and
+  `-destination=...`. The toolbox
+  still used the obsolete two-token form for report storage, instance,
+  destination, connection credentials and timeout.
+- Show/create/download report commands now use combined options throughout.
+  Password values are preserved byte-for-byte instead of being trimmed, while
+  remaining absent from command output and audit logs.
+- Create-report now rejects a missing Storage ID, controller instance or
+  destination before launching `kdmc.exe`. Download-report rejects a missing
+  report name or destination before launch. The panel performs the same target
+  checks before creating the destination directory.
+- A compiled fake `kdmc.exe` cross-process test validates show, create and
+  download argument counts and exact combined values, including quotes,
+  whitespace, backslashes, Unicode paths and multiple report names. It also
+  proves that blank Storage ID makes zero child-process calls.
+- Verification: official help was read without contacting a controller;
+  Release build is `0` warnings / `0` errors; diagnostic targeted tests are
+  `4/4`; full deterministic suite is `134/134`; the installed report transport
+  test and existing device-selection/workbench probes pass. No real report was
+  created or downloaded.
+- V2 `1.14.0.0` was silently replaced without launching the GUI. Installed EXE
+  size is `841216` bytes and SHA-256 is
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+  The local ZIP size is `328808` bytes and SHA-256 is
+  `6B5D9F3283B9B2F6DC07877831316E35A551213AA8FEA97BA3045A539F307FEB`.
+- Source remains uncommitted and unpushed. No GitHub Release or update manifest
+  changed; V1 remains out of scope.
+
+## Local V2 Direct Online Resource Slice
+
+- The configuration workbench now exposes one explicit exact-version selector
+  and one compact description card for both local and online resources. Local
+  descriptions are enriched strictly from the official Cockpit index/detail
+  caches already on disk; opening the local catalog performs no network or
+  service action.
+- Local and online type filters use the same bilingual labels. Compact table
+  cells keep short canonical type names so narrow layouts do not clip them.
+- A verified online KOP can now be dragged directly into the selected
+  configuration. The guarded workflow resolves the exact selected version,
+  downloads and verifies it, imports it into the central repository, plans
+  prerequisites, asks for the themed install confirmation and then binds it to
+  the profile. An exact version already present locally is reused without a
+  duplicate download. Non-KOP resources remain download-only.
+- The online grid supports Ctrl/Shift row selection. Batch download preserves
+  each resource family's selected exact version, downloads all selected rows
+  and refreshes the local catalog when the download stage succeeds.
+- Deterministic preview probes execute both the direct-online install route and
+  a two-row multi-download route with `0` network calls and `0` mutations.
+  Release build is `0` warnings / `0` errors and the full suite is `133/133`.
+- Offscreen source and installed renders are byte-identical:
+  `34-local-bilingual-version-details-final.png` matches
+  `36-installed-local-bilingual-version-details.png`, and
+  `35-online-drag-multiselect-details-final.png` matches
+  `37-installed-online-drag-multiselect-details.png`.
+- The existing V2 target was replaced without launching its UI. Installed EXE
+  size is `841216` bytes and SHA-256 is
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+  The local V2 ZIP size is `328808` bytes and SHA-256 is
+  `6B5D9F3283B9B2F6DC07877831316E35A551213AA8FEA97BA3045A539F307FEB`.
+- These source changes remain uncommitted and unpushed. No GitHub Release or
+  public update manifest was changed.
+
+## Local V2 Unified Local Catalog Slice
+
+- `配置管理 > 本地` no longer projects only the central KOP repository. Its
+  offline snapshot now merges every exact version from the installable
+  `OptionPackages` repository with every Cockpit `Downloads` tree found under
+  the installed Cockpit families.
+- Resource identity/type comes from the newest readable official Cockpit index
+  cache; safe file-extension inference is only the fallback. Reading the local
+  catalog does not start Cockpit and does not call its REST service.
+- The local grid is grouped by resource family. It exposes all canonical types,
+  search, type filtering, an exact-version selector and a system File Explorer
+  button that opens the selected resource location. Only verified central KOP
+  records can be dragged/installed into a configuration; every other local
+  type remains visible and read-only.
+- Real read-only smoke: `82` local exact versions, of which `72` are verified
+  installable KOPs; detected local types are Application, KOP and OS. No
+  repository or profile mutation was performed.
+- Verification: Release build `0` warnings / `0` errors; deterministic suite
+  `133/133`; local all-types/filter/version/folder/capability probes pass; the
+  source and installed offscreen renders are byte-identical.
+- The existing V2 installation was replaced without launching its UI. Installed
+  EXE SHA-256 is
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+  The installer-created duplicate Preview shortcut was sent to the Recycle Bin;
+  `iiQWorks 插件工具箱 V2.lnk` remains the desktop entry.
+- Source changes remain uncommitted and unpushed; no GitHub Release or update
+  manifest changed.
+
+## Local V2 Icon-first UI Slice
+
+- The standalone repository entry is removed from visible navigation. Local
+  and online sources now live only inside `配置管理`; the full batch manager is
+  an internal configuration subview rather than a top-level product area.
+- Routine actions are compact icon controls with consistent geometry, tooltips
+  and accessibility names. The local/online source selector is the deliberate
+  exception: equal-width segmented buttons now show an official system icon
+  plus the visible labels `本地` / `在线`.
+- Hand-drawn line glyphs were replaced by the Windows `Segoe MDL2 Assets`
+  library across profile CRUD, switching, repository, refresh, login, download,
+  queue, import, folder and trash actions.
+- The profile-switch grid now uses folder and activate icons instead of a wide
+  text action column. The middle remove rail always paints a visible trash
+  icon, including read-only/disabled states.
+- Permanent repository guidance rows and the idle install-progress annotation
+  are hidden. Dynamic progress, errors and safety confirmations remain textual
+  where the operator must make an informed decision.
+- Configuration management exposes every canonical Cockpit resource type:
+  Application, Bundle, Device Description, KOP, KIP, OS, Script, SWU and VCMX.
+  Every type can be downloaded; only verified `.kop` resources can enter the
+  configuration/local KOP lifecycle.
+- Deterministic exact-version filename selection now resolves the requested
+  version instead of reusing the latest version's filename.
+- Default V2 client size is now `1500 x 960`. The desktop/shortcut artwork
+  remains the original orange background with white gear; the title bar uses a
+  dedicated smaller rendering of the same orange-center white gear so it stays
+  recognizable without introducing a dark center.
+- The borderless V2 window no longer adds the native thick frame that painted
+  a bright strip. Custom non-client hit testing exposes all eight DPI-scaled
+  edge/corner zones and a capture-based resize loop now applies the real window
+  bounds, including minimum/maximum constraints. Both title/header surfaces
+  drag, and a maximized window restores under the pointer before movement.
+- Header spacing is responsive at default and minimum width. Navigation,
+  quick-switch columns, dark selectors and canonical online resource types
+  were rebalanced so audited fixture text is no longer obscured or truncated.
+  Shared message dialogs hide the native scrollbar unless content overflows.
+- Verification: Release build `0` errors; workbench and shell probes pass;
+  deterministic suite `133/133`; manual resize geometry covers all eight
+  directions plus min/max clamping; labeled local/online controls and the system
+  icon library are probe-covered; local, online and quick-switch renders were
+  inspected offscreen at the current 150% DPI.
+- This slice is packaged and installed locally as V2 `1.14.0.0`; installed EXE
+  SHA-256 is
+  `43A61B06ECF2E01127E331B89460B895517FD1DC7A9B2F65492B59C2C088F11C`.
+  Installed workbench and shell probes both pass. The previous V2 executable
+  has one verified rollback copy under the shared local backup root.
+- Old V2 `before-*`, `pending*` and `previous` test executables were moved to
+  the Recycle Bin. The desktop now retains only `iiQWorks 插件工具箱 V2.lnk`.
+- Source changes remain uncommitted and unpushed; no GitHub Release or public
+  update manifest changed. No visible desktop interaction, Sim or Cockpit
+  process was controlled.
 
 ## Published V2 1.14 Latest
 

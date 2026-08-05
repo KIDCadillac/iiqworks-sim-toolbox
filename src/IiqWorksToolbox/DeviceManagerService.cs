@@ -722,12 +722,20 @@ namespace IiqWorksToolbox
                 "-getrealtimeinstance",
             };
             AppendConnection(arguments, connection);
-            arguments.Add("-timeout");
-            arguments.Add("20");
+            AppendOption(arguments, "-timeout", "20");
             return RunAsync(arguments, 30, "read-realtime-instance");
         }
 
         internal Task<DeviceManagerCommandResult> ShowReportsAsync(
+            DeviceManagerConnection connection)
+        {
+            return RunAsync(
+                BuildShowReportsArguments(connection),
+                60,
+                "show-reports");
+        }
+
+        internal IList<string> BuildShowReportsArguments(
             DeviceManagerConnection connection)
         {
             var arguments = new List<string>
@@ -736,12 +744,25 @@ namespace IiqWorksToolbox
                 "-showreportscommand",
             };
             AppendConnection(arguments, connection);
-            arguments.Add("-timeout");
-            arguments.Add("45");
-            return RunAsync(arguments, 60, "show-reports");
+            AppendOption(arguments, "-timeout", "45");
+            return arguments;
         }
 
         internal Task<DeviceManagerCommandResult> CreateReportAsync(
+            DeviceManagerReportRequest request)
+        {
+            var invalid = ValidateCreateReportRequest(request);
+            if (invalid != null)
+            {
+                return Task.FromResult(invalid);
+            }
+            return RunAsync(
+                BuildCreateReportArguments(request),
+                660,
+                "create-report");
+        }
+
+        internal IList<string> BuildCreateReportArguments(
             DeviceManagerReportRequest request)
         {
             var arguments = new List<string>
@@ -755,7 +776,7 @@ namespace IiqWorksToolbox
                 request == null ? null : request.StorageId);
             AppendOption(
                 arguments,
-                "-instance_identifiers",
+                "-target_instances",
                 request == null ? null : request.InstanceIdentifiers);
             if (request != null && request.IncludePerformanceLogs)
             {
@@ -772,12 +793,25 @@ namespace IiqWorksToolbox
             AppendConnection(
                 arguments,
                 request == null ? null : request.Connection);
-            arguments.Add("-timeout");
-            arguments.Add("600");
-            return RunAsync(arguments, 660, "create-report");
+            AppendOption(arguments, "-timeout", "600");
+            return arguments;
         }
 
         internal Task<DeviceManagerCommandResult> DownloadReportsAsync(
+            DeviceManagerReportRequest request)
+        {
+            var invalid = ValidateDownloadReportsRequest(request);
+            if (invalid != null)
+            {
+                return Task.FromResult(invalid);
+            }
+            return RunAsync(
+                BuildDownloadReportsArguments(request),
+                360,
+                "download-reports");
+        }
+
+        internal IList<string> BuildDownloadReportsArguments(
             DeviceManagerReportRequest request)
         {
             var arguments = new List<string>
@@ -796,9 +830,51 @@ namespace IiqWorksToolbox
             AppendConnection(
                 arguments,
                 request == null ? null : request.Connection);
-            arguments.Add("-timeout");
-            arguments.Add("300");
-            return RunAsync(arguments, 360, "download-reports");
+            AppendOption(arguments, "-timeout", "300");
+            return arguments;
+        }
+
+        private static DeviceManagerCommandResult ValidateCreateReportRequest(
+            DeviceManagerReportRequest request)
+        {
+            if (request == null)
+            {
+                return Failure("诊断包请求无效。", -1, false);
+            }
+            if (string.IsNullOrWhiteSpace(request.StorageId))
+            {
+                return Failure(
+                    "存储区 ID 不能为空；请刷新状态或填写有效的 Storage ID。",
+                    -1,
+                    false);
+            }
+            if (string.IsNullOrWhiteSpace(request.InstanceIdentifiers))
+            {
+                return Failure("请先读取并选择控制器实例。", -1, false);
+            }
+            if (string.IsNullOrWhiteSpace(request.Destination))
+            {
+                return Failure("请选择诊断包保存目录。", -1, false);
+            }
+            return null;
+        }
+
+        private static DeviceManagerCommandResult ValidateDownloadReportsRequest(
+            DeviceManagerReportRequest request)
+        {
+            if (request == null)
+            {
+                return Failure("诊断报告下载请求无效。", -1, false);
+            }
+            if (string.IsNullOrWhiteSpace(request.ReportNames))
+            {
+                return Failure("请先填写要下载的报告名。", -1, false);
+            }
+            if (string.IsNullOrWhiteSpace(request.Destination))
+            {
+                return Failure("请选择诊断包保存目录。", -1, false);
+            }
+            return null;
         }
 
         internal OperationResult OpenOfficialConsole()
@@ -1004,7 +1080,7 @@ namespace IiqWorksToolbox
             var target = connection ?? new DeviceManagerConnection();
             AppendOption(arguments, "-address", target.EffectiveAddress);
             AppendOption(arguments, "-username", target.Username);
-            AppendOption(arguments, "-password", target.Password);
+            AppendExactOption(arguments, "-password", target.Password);
         }
 
         private static void AppendOption(
@@ -1016,8 +1092,19 @@ namespace IiqWorksToolbox
             {
                 return;
             }
-            arguments.Add(name);
-            arguments.Add(value.Trim());
+            arguments.Add(name + "=" + value.Trim());
+        }
+
+        private static void AppendExactOption(
+            ICollection<string> arguments,
+            string name,
+            string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return;
+            }
+            arguments.Add(name + "=" + value);
         }
 
         private static string JoinArguments(IEnumerable<string> arguments)

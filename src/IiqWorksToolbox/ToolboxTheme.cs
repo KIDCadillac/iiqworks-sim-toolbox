@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Windows.Forms;
 
 namespace IiqWorksToolbox
@@ -11,10 +12,33 @@ namespace IiqWorksToolbox
         Disabled,
     }
 
+    internal enum ToolboxIconKind
+    {
+        Add,
+        Copy,
+        Edit,
+        Trash,
+        Activate,
+        LocalRepository,
+        Folder,
+        OnlineRepository,
+        Import,
+        Refresh,
+        Login,
+        Download,
+        Queue,
+        Back,
+        Clear,
+        Cancel,
+        Log,
+        Help,
+    }
+
     internal static class ToolboxTheme
     {
         internal const int IconButtonSize = 30;
         internal const int IconGlyphSize = 18;
+        private const string SystemIconFontName = "Segoe MDL2 Assets";
 
         internal static readonly Color Window = Color.FromArgb(15, 20, 27);
         internal static readonly Color Card = Color.FromArgb(25, 32, 42);
@@ -33,6 +57,37 @@ namespace IiqWorksToolbox
             Color.FromArgb(31, 34, 39);
         internal static readonly Color IconHover = Color.FromArgb(38, 48, 59);
         internal static readonly Color DisabledButton = Color.FromArgb(55, 63, 72);
+
+        internal static bool SystemIconLibraryAvailableForProbe
+        {
+            get
+            {
+                using (var font = new Font(
+                    SystemIconFontName,
+                    IconGlyphSize,
+                    FontStyle.Regular,
+                    GraphicsUnit.Pixel))
+                {
+                    if (!string.Equals(
+                            font.Name,
+                            SystemIconFontName,
+                            System.StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+
+                foreach (ToolboxIconKind icon in System.Enum.GetValues(
+                    typeof(ToolboxIconKind)))
+                {
+                    if (string.IsNullOrEmpty(ResolveSystemIconGlyph(icon)))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
 
         internal static Button CreateButton(string text, bool primary)
         {
@@ -85,6 +140,217 @@ namespace IiqWorksToolbox
             button.FlatAppearance.MouseDownBackColor = SecondaryButtonPressed;
         }
 
+        internal static void ApplyCompactIconButton(
+            Button button,
+            ToolboxIconKind icon,
+            string accessibleName,
+            bool primary = false)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            if (primary)
+            {
+                ApplyButton(button, true);
+            }
+            else
+            {
+                ApplyIconButton(button);
+            }
+            button.Text = string.Empty;
+            button.AccessibleName = accessibleName ?? string.Empty;
+            button.Image = CreateLineIcon(icon, Text, IconGlyphSize);
+            button.ImageAlign = ContentAlignment.MiddleCenter;
+            button.TextImageRelation = TextImageRelation.Overlay;
+            button.Padding = Padding.Empty;
+        }
+
+        internal static void ApplySegmentedSourceButton(
+            Button button,
+            ToolboxIconKind icon,
+            string text,
+            string accessibleName)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.FlatStyle = FlatStyle.Flat;
+            button.UseVisualStyleBackColor = false;
+            button.Cursor = Cursors.Hand;
+            button.Font = new Font(
+                "Microsoft YaHei UI",
+                8.5F,
+                FontStyle.Bold);
+            button.Text = text ?? string.Empty;
+            button.TextAlign = ContentAlignment.MiddleCenter;
+            button.ImageAlign = ContentAlignment.MiddleCenter;
+            button.TextImageRelation = TextImageRelation.ImageBeforeText;
+            button.Padding = new Padding(10, 0, 10, 0);
+            button.Margin = Padding.Empty;
+            button.AccessibleName = accessibleName ?? string.Empty;
+            button.Image = CreateLineIcon(icon, Color.White, IconGlyphSize);
+            button.FlatAppearance.BorderSize = 1;
+            ApplySegmentedSourceState(button, false);
+        }
+
+        internal static void ApplySegmentedSourceState(
+            Button button,
+            bool selected)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.BackColor = selected ? Accent : SecondaryButton;
+            button.ForeColor = selected ? Color.White : Text;
+            button.FlatAppearance.BorderSize = 1;
+            button.FlatAppearance.BorderColor = selected ? Accent : Border;
+            button.FlatAppearance.MouseOverBackColor = selected
+                ? AccentHover
+                : SecondaryButtonHover;
+            button.FlatAppearance.MouseDownBackColor = selected
+                ? AccentPressed
+                : SecondaryButtonPressed;
+        }
+
+        internal static Bitmap CreateLineIcon(
+            ToolboxIconKind icon,
+            Color color,
+            int size)
+        {
+            var safeSize = System.Math.Max(16, size);
+            var bitmap = new Bitmap(safeSize, safeSize);
+            bitmap.SetResolution(96F, 96F);
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(Color.Transparent);
+                PaintLineIcon(
+                    graphics,
+                    new Rectangle(0, 0, safeSize, safeSize),
+                    icon,
+                    color);
+            }
+            return bitmap;
+        }
+
+        internal static void PaintLineIcon(
+            Graphics graphics,
+            Rectangle squareBounds,
+            ToolboxIconKind icon,
+            Color color)
+        {
+            if (graphics == null)
+            {
+                return;
+            }
+
+            PaintSystemIcon(
+                graphics,
+                squareBounds,
+                ResolveSystemIconGlyph(icon),
+                color,
+                icon == ToolboxIconKind.Trash
+                    ? System.Math.Min(
+                        24,
+                        System.Math.Min(
+                            squareBounds.Width,
+                            squareBounds.Height))
+                    : IconGlyphSize);
+        }
+
+        private static string ResolveSystemIconGlyph(ToolboxIconKind icon)
+        {
+            switch (icon)
+            {
+                case ToolboxIconKind.Add:
+                    return "\uE710";
+                case ToolboxIconKind.Copy:
+                    return "\uE8C8";
+                case ToolboxIconKind.Edit:
+                    return "\uE70F";
+                case ToolboxIconKind.Trash:
+                    return "\uE74D";
+                case ToolboxIconKind.Activate:
+                    return "\uE8FB";
+                case ToolboxIconKind.LocalRepository:
+                    return "\uE8F1";
+                case ToolboxIconKind.Folder:
+                    return "\uEC50";
+                case ToolboxIconKind.OnlineRepository:
+                    return "\uE774";
+                case ToolboxIconKind.Import:
+                    return "\uE8B5";
+                case ToolboxIconKind.Refresh:
+                    return "\uE72C";
+                case ToolboxIconKind.Login:
+                    return "\uE77B";
+                case ToolboxIconKind.Download:
+                    return "\uE896";
+                case ToolboxIconKind.Queue:
+                    return "\uE8FD";
+                case ToolboxIconKind.Back:
+                    return "\uE72B";
+                case ToolboxIconKind.Clear:
+                    return "\uE894";
+                case ToolboxIconKind.Cancel:
+                    return "\uE711";
+                case ToolboxIconKind.Log:
+                    return "\uE8A5";
+                case ToolboxIconKind.Help:
+                    return "\uE897";
+                default:
+                    return "\uE897";
+            }
+        }
+
+        private static void PaintSystemIcon(
+            Graphics graphics,
+            Rectangle bounds,
+            string glyph,
+            Color color,
+            int requestedSize)
+        {
+            if (graphics == null ||
+                bounds.Width <= 0 ||
+                bounds.Height <= 0 ||
+                string.IsNullOrEmpty(glyph))
+            {
+                return;
+            }
+
+            var iconSize = System.Math.Max(
+                12,
+                System.Math.Min(
+                    requestedSize,
+                    System.Math.Min(bounds.Width, bounds.Height)));
+            var glyphBounds = CenterSquare(bounds, iconSize);
+            var fontPixelSize = System.Math.Max(10, iconSize - 2);
+            using (var font = new Font(
+                SystemIconFontName,
+                fontPixelSize,
+                FontStyle.Regular,
+                GraphicsUnit.Pixel))
+            using (var brush = new SolidBrush(color))
+            using (var format = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center,
+                FormatFlags = StringFormatFlags.NoWrap |
+                    StringFormatFlags.NoClip,
+            })
+            {
+                var previousHint = graphics.TextRenderingHint;
+                graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                graphics.DrawString(glyph, font, brush, glyphBounds, format);
+                graphics.TextRenderingHint = previousHint;
+            }
+        }
+
         internal static Rectangle CenterSquare(Rectangle bounds, int size)
         {
             var safeSize = System.Math.Max(
@@ -102,27 +368,12 @@ namespace IiqWorksToolbox
             Rectangle squareBounds,
             Color color)
         {
-            var glyph = CenterSquare(squareBounds, IconGlyphSize);
-            var left = glyph.Left;
-            var top = glyph.Top + 1;
-            var right = glyph.Right - 1;
-            var bottom = glyph.Bottom - 2;
-
-            using (var path = new GraphicsPath())
-            using (var pen = new Pen(color, 1.7F))
-            {
-                graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                pen.LineJoin = LineJoin.Round;
-                path.StartFigure();
-                path.AddLine(left + 1, top + 3, left + 7, top + 3);
-                path.AddLine(left + 7, top + 3, left + 10, top + 6);
-                path.AddLine(left + 10, top + 6, right, top + 6);
-                path.AddLine(right, top + 6, right, bottom);
-                path.AddLine(right, bottom, left + 1, bottom);
-                path.CloseFigure();
-                graphics.DrawPath(pen, path);
-                graphics.DrawLine(pen, left + 1, top + 6, right, top + 6);
-            }
+            PaintSystemIcon(
+                graphics,
+                squareBounds,
+                "\uEC50",
+                color,
+                IconGlyphSize);
         }
 
         internal static void PaintTrashIcon(
@@ -130,52 +381,16 @@ namespace IiqWorksToolbox
             Rectangle squareBounds,
             Color color)
         {
-            var size = System.Math.Max(
-                18,
-                System.Math.Min(squareBounds.Width, squareBounds.Height));
-            var glyph = CenterSquare(squareBounds, size);
-            var inset = System.Math.Max(3, size / 6);
-            var body = new Rectangle(
-                glyph.Left + inset,
-                glyph.Top + inset + 4,
-                glyph.Width - inset * 2,
-                glyph.Height - inset * 2 - 3);
-            var lidY = body.Top - 5;
-
-            using (var pen = new Pen(color, System.Math.Max(1.7F, size / 18F)))
-            {
-                graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                pen.StartCap = LineCap.Round;
-                pen.EndCap = LineCap.Round;
-                pen.LineJoin = LineJoin.Round;
-                graphics.DrawLine(
-                    pen,
-                    body.Left - 3,
-                    lidY,
-                    body.Right + 3,
-                    lidY);
-                graphics.DrawLine(
-                    pen,
-                    glyph.Left + size / 2 - 5,
-                    lidY - 4,
-                    glyph.Left + size / 2 + 5,
-                    lidY - 4);
-                graphics.DrawRectangle(pen, body);
-                var first = body.Left + body.Width / 3;
-                var second = body.Left + body.Width * 2 / 3;
-                graphics.DrawLine(
-                    pen,
-                    first,
-                    body.Top + 5,
-                    first,
-                    body.Bottom - 5);
-                graphics.DrawLine(
-                    pen,
-                    second,
-                    body.Top + 5,
-                    second,
-                    body.Bottom - 5);
-            }
+            PaintSystemIcon(
+                graphics,
+                squareBounds,
+                "\uE74D",
+                color,
+                System.Math.Min(
+                    24,
+                    System.Math.Min(
+                        squareBounds.Width,
+                        squareBounds.Height)));
         }
 
         internal static void PaintGridActionButton(

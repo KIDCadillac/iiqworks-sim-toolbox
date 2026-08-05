@@ -123,6 +123,27 @@ namespace IiqWorksToolbox
 
     internal sealed class MainForm : Form
     {
+        private const int WindowNonClientHitTest = 0x0084;
+        private const int WindowNonClientMouseMove = 0x00A0;
+        private const int WindowNonClientLeftButtonDown = 0x00A1;
+        private const int WindowNonClientLeftButtonUp = 0x00A2;
+        private const int WindowCancelMode = 0x001F;
+        private const int WindowMouseMove = 0x0200;
+        private const int WindowLeftButtonUp = 0x0202;
+        private const int WindowCaptureChanged = 0x0215;
+        private const int ClientArea = 1;
+        private const int CaptionArea = 2;
+        private const int HitLeft = 10;
+        private const int HitRight = 11;
+        private const int HitTop = 12;
+        private const int HitTopLeft = 13;
+        private const int HitTopRight = 14;
+        private const int HitBottom = 15;
+        private const int HitBottomLeft = 16;
+        private const int HitBottomRight = 17;
+        private const int WindowResizeFrameStyle = 0x00040000;
+        private const int WindowResizeGripLogicalPixels = 10;
+
         private enum WindowButtonGlyph
         {
             Minimize,
@@ -145,6 +166,7 @@ namespace IiqWorksToolbox
 
         private readonly ToolboxService service;
         private readonly ToolboxUpdateService updateService;
+        private readonly ToolTip actionToolTip;
         private readonly Label activeProfileLabel;
         private readonly Label runtimeStatusLabel;
         private readonly Label subtitleLabel;
@@ -208,6 +230,11 @@ namespace IiqWorksToolbox
         private bool? queuedRefreshMessageSuccess;
         private string queuedSimVersion;
         private int profileLocationHoverRow = -1;
+        private int windowDragSurfaceCount;
+        private bool headerLayoutStableForProbe;
+        private int manualResizeHit = ClientArea;
+        private Point manualResizeCursorStart;
+        private Rectangle manualResizeBoundsStart;
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
@@ -223,6 +250,14 @@ namespace IiqWorksToolbox
         {
             this.service = service;
             updateService = new ToolboxUpdateService();
+            actionToolTip = new ToolTip
+            {
+                AutomaticDelay = 250,
+                AutoPopDelay = 7000,
+                InitialDelay = 250,
+                ReshowDelay = 80,
+                ShowAlways = true,
+            };
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer |
@@ -232,7 +267,7 @@ namespace IiqWorksToolbox
             Text = "iiQWorks.Sim 插件工具箱";
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(1280, 800);
+            ClientSize = new Size(1500, 960);
             MinimumSize = new Size(1160, 680);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.None;
@@ -246,7 +281,7 @@ namespace IiqWorksToolbox
             var topArea = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 116,
+                Height = 102,
                 BackColor = WindowColor,
             };
             Controls.Add(topArea);
@@ -254,7 +289,7 @@ namespace IiqWorksToolbox
             var header = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 82,
+                Height = 68,
                 BackColor = Color.FromArgb(20, 27, 35),
                 Padding = new Padding(26, 14, 26, 12),
             };
@@ -265,7 +300,7 @@ namespace IiqWorksToolbox
 
             var title = NewLabel(
                 "iiQWorks.Sim 工具箱",
-                17F,
+                15F,
                 FontStyle.Bold,
                 TextColor);
             title.Location = new Point(26, 13);
@@ -273,16 +308,17 @@ namespace IiqWorksToolbox
             header.Controls.Add(title);
 
             subtitleLabel = NewLabel(
-                "KUKA 工程资源管理 · 配置 · 仓库 · 诊断 · 许可证",
+                string.Empty,
                 9F,
                 FontStyle.Regular,
                 MutedColor);
             subtitleLabel.Location = new Point(28, 48);
             subtitleLabel.AutoSize = true;
+            subtitleLabel.Visible = false;
             header.Controls.Add(subtitleLabel);
 
             var simVersionLabel = NewLabel(
-                "软件版本",
+                "Sim",
                 8.2F,
                 FontStyle.Bold,
                 MutedColor);
@@ -299,7 +335,7 @@ namespace IiqWorksToolbox
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 Location = new Point(535, 14),
-                Size = new Size(150, 27),
+                Size = new Size(230, 28),
                 Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold),
             };
             foreach (var version in service.Paths.AvailableSimVersions)
@@ -324,45 +360,101 @@ namespace IiqWorksToolbox
             activeProfileLabel = CreateBadge("当前配置：读取中", AccentColor);
             activeProfileLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             activeProfileLabel.Location = new Point(700, 14);
-            activeProfileLabel.Size = new Size(210, 25);
+            activeProfileLabel.Size = new Size(304, 25);
             header.Controls.Add(activeProfileLabel);
 
             runtimeStatusLabel = CreateBadge("正在检查进程", MutedColor);
             runtimeStatusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             runtimeStatusLabel.Location = new Point(700, 43);
-            runtimeStatusLabel.Size = new Size(210, 25);
+            runtimeStatusLabel.Size = new Size(304, 25);
             header.Controls.Add(runtimeStatusLabel);
 
-            var refreshButton = CreateButton("刷新状态", false);
-            refreshButton.Size = new Size(90, 36);
+            var refreshButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                refreshButton,
+                ToolboxIconKind.Refresh,
+                "刷新状态");
+            refreshButton.Size = new Size(38, 36);
             refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            refreshButton.Location = new Point(922, 23);
+            refreshButton.Location = new Point(1042, 16);
             refreshButton.Click += delegate { RefreshStatus("状态已刷新。"); };
+            actionToolTip.SetToolTip(refreshButton, "刷新状态");
             header.Controls.Add(refreshButton);
 
-            updateButton = CreateButton("检查更新", false);
-            updateButton.Size = new Size(88, 36);
+            updateButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                updateButton,
+                ToolboxIconKind.Download,
+                "检查更新");
+            updateButton.Size = new Size(38, 36);
             updateButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            updateButton.Location = new Point(1020, 23);
+            updateButton.Location = new Point(1088, 16);
             updateButton.Click += async delegate
             {
                 await CheckForUpdatesAsync(false);
             };
+            actionToolTip.SetToolTip(updateButton, "检查更新");
             header.Controls.Add(updateButton);
 
-            var logButton = CreateButton("日志", false);
-            logButton.Size = new Size(56, 36);
+            var logButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                logButton,
+                ToolboxIconKind.Log,
+                "日志");
+            logButton.Size = new Size(38, 36);
             logButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            logButton.Location = new Point(1116, 23);
+            logButton.Location = new Point(1134, 16);
             logButton.Click += delegate { OpenAuditLogFolder(); };
+            actionToolTip.SetToolTip(logButton, "日志");
             header.Controls.Add(logButton);
 
-            var helpButton = CreateButton("帮助", false);
-            helpButton.Size = new Size(56, 36);
+            var helpButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                helpButton,
+                ToolboxIconKind.Help,
+                "帮助");
+            helpButton.Size = new Size(38, 36);
             helpButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            helpButton.Location = new Point(1180, 23);
+            helpButton.Location = new Point(1180, 16);
             helpButton.Click += delegate { ShowToolboxHelp(); };
+            actionToolTip.SetToolTip(helpButton, "帮助");
             header.Controls.Add(helpButton);
+            Action layoutHeaderActions = delegate
+            {
+                var compactHeader = header.ClientSize.Width < 1350;
+                activeProfileLabel.Width = compactHeader ? 256 : 304;
+                runtimeStatusLabel.Width = activeProfileLabel.Width;
+                simVersionComboBox.Width = compactHeader ? 160 : 230;
+                var right = header.ClientSize.Width - 26;
+                helpButton.Left = right - helpButton.Width;
+                logButton.Left = helpButton.Left - logButton.Width - 8;
+                updateButton.Left = logButton.Left - updateButton.Width - 8;
+                refreshButton.Left =
+                    updateButton.Left - refreshButton.Width - 8;
+                var badgeRight = refreshButton.Left - 16;
+                activeProfileLabel.Left =
+                    badgeRight - activeProfileLabel.Width;
+                runtimeStatusLabel.Left = activeProfileLabel.Left;
+                var comboRight = activeProfileLabel.Left - 16;
+                simVersionComboBox.Left =
+                    comboRight - simVersionComboBox.Width;
+                simVersionLabel.Left =
+                    simVersionComboBox.Left - simVersionLabel.Width - 10;
+                headerLayoutStableForProbe =
+                    title.Right + 28 <= simVersionLabel.Left &&
+                    simVersionLabel.Right + 10 <= simVersionComboBox.Left &&
+                    simVersionComboBox.Right + 16 <= activeProfileLabel.Left &&
+                    activeProfileLabel.Right + 16 <= refreshButton.Left;
+            };
+            header.Resize += delegate { layoutHeaderActions(); };
+            layoutHeaderActions();
+
+            RegisterWindowDragSurface(header);
+            RegisterWindowDragSurface(title);
+            RegisterWindowDragSurface(subtitleLabel);
+            RegisterWindowDragSurface(simVersionLabel);
+            RegisterWindowDragSurface(activeProfileLabel);
+            RegisterWindowDragSurface(runtimeStatusLabel);
 
             var footer = new Panel
             {
@@ -404,11 +496,13 @@ namespace IiqWorksToolbox
             footerLayout.Controls.Add(stopVisualComponentsButton, 1, 0);
 
             operationStatusLabel = NewLabel(
-                "工具启动后只读取状态，不会自动修改任何配置。",
+                "就绪",
                 9F,
                 FontStyle.Regular,
                 MutedColor);
             operationStatusLabel.Dock = DockStyle.Fill;
+            operationStatusLabel.AutoEllipsis = true;
+            operationStatusLabel.UseMnemonic = false;
             operationStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
             footerLayout.Controls.Add(operationStatusLabel, 0, 0);
 
@@ -420,7 +514,7 @@ namespace IiqWorksToolbox
                 ColumnCount = 2,
                 RowCount = 1,
             };
-            content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 218F));
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 244F));
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             Controls.Add(content);
             content.BringToFront();
@@ -559,7 +653,6 @@ namespace IiqWorksToolbox
             };
             rightTabs.TabPages.Add(profileSwitchTab);
             rightTabs.TabPages.Add(profileTab);
-            rightTabs.TabPages.Add(repositoryTab);
             rightTabs.TabPages.Add(onlineRepositoryTab);
             rightTabs.TabPages.Add(licenseTab);
             rightTabs.TabPages.Add(deviceManagerTab);
@@ -571,11 +664,11 @@ namespace IiqWorksToolbox
             AddCardHeader(
                 profileSwitchCard,
                 "配置快速切换",
-                "保留旧版列表：查看每套软件包组合，并选择下次启动 iiQWorks.Sim 时加载的配置。");
+                string.Empty);
 
             profileGrid = new DataGridView
             {
-                Location = new Point(22, 112),
+                Location = new Point(22, 72),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
                 Width = 640,
                 Height = 270,
@@ -596,7 +689,7 @@ namespace IiqWorksToolbox
                     DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
                 Font = new Font(
                     "Microsoft YaHei UI",
-                    9F,
+                    8.5F,
                     FontStyle.Regular),
             };
             profileGrid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
@@ -613,7 +706,7 @@ namespace IiqWorksToolbox
                 ForeColor = TextColor,
                 SelectionBackColor = AccentSelectionColor,
                 SelectionForeColor = Color.White,
-                Padding = new Padding(8, 0, 8, 0),
+                Padding = new Padding(6, 0, 6, 0),
             };
             profileGrid.RowTemplate.Height = 42;
             profileGrid.Columns.Add(new DataGridViewTextBoxColumn
@@ -621,20 +714,20 @@ namespace IiqWorksToolbox
                 Name = "Profile",
                 HeaderText = "配置名称",
                 DataPropertyName = "Profile",
-                Width = 175,
+                Width = 220,
             });
             profileGrid.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = "SimVersion",
                 HeaderText = "Sim 版本",
-                Width = 135,
+                Width = 185,
             });
             profileGrid.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = "State",
                 HeaderText = "状态",
                 DataPropertyName = "State",
-                Width = 90,
+                Width = 84,
             });
             profileGrid.Columns.Add(new DataGridViewTextBoxColumn
             {
@@ -647,7 +740,7 @@ namespace IiqWorksToolbox
             {
                 Name = "ProfileLocation",
                 HeaderText = string.Empty,
-                Width = 52,
+                Width = 46,
                 FlatStyle = FlatStyle.Flat,
                 UseColumnTextForButtonValue = false,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
@@ -660,12 +753,15 @@ namespace IiqWorksToolbox
             profileGrid.Columns.Add(new DataGridViewButtonColumn
             {
                 Name = "Action",
-                HeaderText = "操作",
-                Width = 154,
+                HeaderText = string.Empty,
+                Width = 46,
                 FlatStyle = FlatStyle.Flat,
                 UseColumnTextForButtonValue = false,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
+                ToolTipText = "设为当前配置",
             });
+            profileGrid.Columns["Action"].HeaderCell.ToolTipText =
+                "设为当前配置";
             profileGrid.SelectionChanged += delegate
             {
                 ShowSelectedPackages();
@@ -707,30 +803,57 @@ namespace IiqWorksToolbox
                 delegate { UpdatePackageButtons(); };
             profileSwitchCard.Controls.Add(packageList);
 
-            restoreProfileButton = CreateButton("恢复上一次", false);
+            restoreProfileButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                restoreProfileButton,
+                ToolboxIconKind.Refresh,
+                "恢复上一次配置");
             restoreProfileButton.Location = new Point(502, 18);
-            restoreProfileButton.Size = new Size(160, 42);
+            restoreProfileButton.Size = new Size(38, 38);
             restoreProfileButton.Click += delegate { RestoreLastProfile(); };
+            actionToolTip.SetToolTip(
+                restoreProfileButton,
+                "恢复上一次配置");
             profileSwitchCard.Controls.Add(restoreProfileButton);
 
-            createProfileButton = CreateButton("新建", false);
-            createProfileButton.Size = new Size(72, 38);
+            createProfileButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                createProfileButton,
+                ToolboxIconKind.Add,
+                "新建配置");
+            createProfileButton.Size = new Size(38, 38);
             createProfileButton.Click += delegate { CreateProfile(); };
+            actionToolTip.SetToolTip(createProfileButton, "新建配置");
             profileSwitchCard.Controls.Add(createProfileButton);
 
-            cloneProfileButton = CreateButton("复制", false);
-            cloneProfileButton.Size = new Size(72, 38);
+            cloneProfileButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                cloneProfileButton,
+                ToolboxIconKind.Copy,
+                "复制配置");
+            cloneProfileButton.Size = new Size(38, 38);
             cloneProfileButton.Click += delegate { CloneSelectedProfile(); };
+            actionToolTip.SetToolTip(cloneProfileButton, "复制配置");
             profileSwitchCard.Controls.Add(cloneProfileButton);
 
-            renameProfileButton = CreateButton("重命名", false);
-            renameProfileButton.Size = new Size(82, 38);
+            renameProfileButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                renameProfileButton,
+                ToolboxIconKind.Edit,
+                "重命名配置");
+            renameProfileButton.Size = new Size(38, 38);
             renameProfileButton.Click += delegate { RenameSelectedProfile(); };
+            actionToolTip.SetToolTip(renameProfileButton, "重命名配置");
             profileSwitchCard.Controls.Add(renameProfileButton);
 
-            deleteProfileButton = CreateButton("删除", false);
-            deleteProfileButton.Size = new Size(72, 38);
+            deleteProfileButton = CreateButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                deleteProfileButton,
+                ToolboxIconKind.Trash,
+                "删除配置");
+            deleteProfileButton.Size = new Size(38, 38);
             deleteProfileButton.Click += delegate { DeleteSelectedProfile(); };
+            actionToolTip.SetToolTip(deleteProfileButton, "删除配置");
             profileSwitchCard.Controls.Add(deleteProfileButton);
 
             installPackageButton = CreateButton("安装 .kop 到所选配置", true);
@@ -751,26 +874,35 @@ namespace IiqWorksToolbox
             profileSwitchCard.Controls.Add(removePackageButton);
             removePackageButton.Visible = false;
 
-            editProfileContentsButton = CreateButton("编辑配置内容", true);
+            editProfileContentsButton = CreateButton(string.Empty, true);
+            ToolboxTheme.ApplyCompactIconButton(
+                editProfileContentsButton,
+                ToolboxIconKind.Edit,
+                "编辑配置内容",
+                true);
             editProfileContentsButton.Anchor =
                 AnchorStyles.Top | AnchorStyles.Left;
-            editProfileContentsButton.Size = new Size(170, 40);
+            editProfileContentsButton.Size = new Size(40, 40);
             editProfileContentsButton.Click += delegate
             {
                 NavigateToRoute(
                     AppRoute.Configuration,
                     RepositorySource.Local);
             };
+            actionToolTip.SetToolTip(
+                editProfileContentsButton,
+                "编辑配置内容");
             profileSwitchCard.Controls.Add(editProfileContentsButton);
 
             var switchHint = NewLabel(
-                "此页面专门用于快速切换整套配置；软件包的添加、移除和版本调整请前往“配置管理”。",
+                string.Empty,
                 8.2F,
                 FontStyle.Regular,
                 MutedColor);
             switchHint.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             switchHint.Location = new Point(22, 576);
             switchHint.AutoSize = true;
+            switchHint.Visible = false;
             profileSwitchCard.Controls.Add(switchHint);
 
             EventHandler layoutKopCard = delegate
@@ -782,7 +914,7 @@ namespace IiqWorksToolbox
                     590,
                     profileSwitchCard.ClientSize.Height);
                 var right = cardWidth - 22;
-                restoreProfileButton.Size = new Size(132, 38);
+                restoreProfileButton.Size = new Size(38, 38);
                 restoreProfileButton.Location = new Point(
                     right - restoreProfileButton.Width,
                     18);
@@ -804,7 +936,7 @@ namespace IiqWorksToolbox
                     18);
                 profileGrid.Size = new Size(
                     cardWidth - 44,
-                    Math.Max(205, cardHeight - 390));
+                    Math.Max(205, cardHeight - 350));
                 packageTitle.Location = new Point(
                     22,
                     profileGrid.Bottom + 14);
@@ -833,6 +965,7 @@ namespace IiqWorksToolbox
                 DeleteProfileFromWorkbench,
                 SwitchProfileFromWorkbench,
                 delegate { ShowOnlineRepositoryPage(false); },
+                QueueWorkbenchOnlineDownloads,
                 SetConfigurationWorkbenchBusy);
             profileTab.Controls.Add(configurationWorkbenchPanel);
             configurationWorkbenchPanel.BringToFront();
@@ -846,7 +979,8 @@ namespace IiqWorksToolbox
             repositoryTab.Controls.Add(repositoryPanel);
             onlineRepositoryPanel = new OnlineRepositoryPanel(
                 service,
-                SetOperationStatus);
+                SetOperationStatus,
+                ReturnToConfigurationOnline);
             onlineRepositoryTab.Controls.Add(onlineRepositoryPanel);
             licensePanel = new LicensePanel(service, SetOperationStatus);
             licenseTab.Controls.Add(licensePanel);
@@ -952,7 +1086,8 @@ namespace IiqWorksToolbox
 
             updateCheckRunning = true;
             updateButton.Enabled = false;
-            updateButton.Text = "检查中";
+            updateButton.Text = string.Empty;
+            actionToolTip.SetToolTip(updateButton, "正在检查更新");
             try
             {
                 var check = await updateService.CheckAsync(
@@ -989,7 +1124,10 @@ namespace IiqWorksToolbox
                     return;
                 }
 
-                updateButton.Text = "有新版本";
+                updateButton.Text = string.Empty;
+                actionToolTip.SetToolTip(
+                    updateButton,
+                    "发现新版本 " + check.LatestVersion);
                 var notes = check.Manifest.Notes == null
                     ? string.Empty
                     : string.Join(
@@ -1027,7 +1165,10 @@ namespace IiqWorksToolbox
 
                 var progress = new Progress<int>(value =>
                 {
-                    updateButton.Text = "下载 " + value + "%";
+                    updateButton.Text = string.Empty;
+                    actionToolTip.SetToolTip(
+                        updateButton,
+                        "下载 " + value + "%");
                     operationStatusLabel.Text =
                         "正在下载并校验版本 " +
                         check.LatestVersion + "：" + value + "%";
@@ -1096,7 +1237,8 @@ namespace IiqWorksToolbox
                 if (!IsDisposed)
                 {
                     updateButton.Enabled = true;
-                    updateButton.Text = "检查更新";
+                    updateButton.Text = string.Empty;
+                    actionToolTip.SetToolTip(updateButton, "检查更新");
                 }
             }
         }
@@ -1232,17 +1374,33 @@ namespace IiqWorksToolbox
             Resize += updateMaximizeGlyph;
             updateMaximizeGlyph(this, EventArgs.Empty);
 
-            MouseEventHandler drag = BeginWindowDrag;
-            titleBar.MouseDown += drag;
-            titleLabel.MouseDown += drag;
-            iconBox.MouseDown += drag;
-            titleBar.MouseDoubleClick += delegate { ToggleMaximizeRestore(); };
-            titleLabel.MouseDoubleClick +=
-                delegate { ToggleMaximizeRestore(); };
-            iconBox.MouseDoubleClick +=
-                delegate { ToggleMaximizeRestore(); };
+            RegisterWindowDragSurface(titleBar);
+            RegisterWindowDragSurface(titleLabel);
+            RegisterWindowDragSurface(iconBox);
 
             return titleBar;
+        }
+
+        private void RegisterWindowDragSurface(Control control)
+        {
+            if (control == null)
+            {
+                return;
+            }
+
+            control.MouseDown += BeginWindowDrag;
+            control.MouseDoubleClick += WindowDragSurfaceMouseDoubleClick;
+            windowDragSurfaceCount++;
+        }
+
+        private void WindowDragSurfaceMouseDoubleClick(
+            object sender,
+            MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                ToggleMaximizeRestore();
+            }
         }
 
         private static Button CreateWindowButton(
@@ -1364,11 +1522,37 @@ namespace IiqWorksToolbox
                 return;
             }
 
+            var source = sender as Control;
+            var cursorPosition = source == null
+                ? Cursor.Position
+                : source.PointToScreen(e.Location);
+            if (WindowState == FormWindowState.Maximized)
+            {
+                var maximizedClientPoint = PointToClient(cursorPosition);
+                var horizontalRatio = ClientSize.Width <= 0
+                    ? 0.5D
+                    : Math.Max(
+                        0D,
+                        Math.Min(
+                            1D,
+                            maximizedClientPoint.X /
+                                (double)ClientSize.Width));
+                WindowState = FormWindowState.Normal;
+                var workingArea = Screen.FromPoint(cursorPosition).WorkingArea;
+                var restoredLeft = cursorPosition.X -
+                    (int)Math.Round(Width * horizontalRatio);
+                var restoredTop = Math.Max(
+                    workingArea.Top,
+                    cursorPosition.Y -
+                        Math.Max(16, (int)Math.Round(17F * DeviceDpi / 96F)));
+                Location = new Point(restoredLeft, restoredTop);
+            }
+
             ReleaseCapture();
             SendMessage(
                 Handle,
-                0x00A1,
-                new IntPtr(2),
+                WindowNonClientLeftButtonDown,
+                new IntPtr(CaptionArea),
                 IntPtr.Zero);
         }
 
@@ -1386,8 +1570,43 @@ namespace IiqWorksToolbox
 
         protected override void WndProc(ref Message message)
         {
-            const int WindowNonClientHitTest = 0x0084;
-            const int ClientArea = 1;
+            if (message.Msg == WindowNonClientLeftButtonDown &&
+                WindowState == FormWindowState.Normal)
+            {
+                var hit = unchecked((int)message.WParam.ToInt64());
+                if (IsWindowResizeHit(hit))
+                {
+                    BeginManualWindowResize(hit);
+                    message.Result = IntPtr.Zero;
+                    return;
+                }
+            }
+
+            if (IsManualWindowResizeActive)
+            {
+                if (message.Msg == WindowMouseMove ||
+                    message.Msg == WindowNonClientMouseMove)
+                {
+                    ContinueManualWindowResize(Cursor.Position);
+                    message.Result = IntPtr.Zero;
+                    return;
+                }
+
+                if (message.Msg == WindowLeftButtonUp ||
+                    message.Msg == WindowNonClientLeftButtonUp ||
+                    message.Msg == WindowCancelMode)
+                {
+                    EndManualWindowResize(true);
+                    message.Result = IntPtr.Zero;
+                    return;
+                }
+
+                if (message.Msg == WindowCaptureChanged)
+                {
+                    EndManualWindowResize(false);
+                }
+            }
+
             if (message.Msg == WindowNonClientHitTest &&
                 WindowState == FormWindowState.Normal)
             {
@@ -1399,49 +1618,224 @@ namespace IiqWorksToolbox
                         unchecked((short)(packed & 0xFFFF)),
                         unchecked((short)((packed >> 16) & 0xFFFF)));
                     var clientPoint = PointToClient(screenPoint);
-                    const int grip = 7;
-                    var left = clientPoint.X <= grip;
-                    var right = clientPoint.X >= ClientSize.Width - grip;
-                    var top = clientPoint.Y <= grip;
-                    var bottom = clientPoint.Y >= ClientSize.Height - grip;
-
-                    if (left && top)
-                    {
-                        message.Result = new IntPtr(13);
-                    }
-                    else if (right && top)
-                    {
-                        message.Result = new IntPtr(14);
-                    }
-                    else if (left && bottom)
-                    {
-                        message.Result = new IntPtr(16);
-                    }
-                    else if (right && bottom)
-                    {
-                        message.Result = new IntPtr(17);
-                    }
-                    else if (left)
-                    {
-                        message.Result = new IntPtr(10);
-                    }
-                    else if (right)
-                    {
-                        message.Result = new IntPtr(11);
-                    }
-                    else if (top)
-                    {
-                        message.Result = new IntPtr(12);
-                    }
-                    else if (bottom)
-                    {
-                        message.Result = new IntPtr(15);
-                    }
+                    var grip = Math.Max(
+                        8,
+                        (int)Math.Ceiling(
+                            WindowResizeGripLogicalPixels *
+                            DeviceDpi /
+                            96F));
+                    message.Result = new IntPtr(
+                        ResolveWindowChromeHitTest(
+                            ClientSize,
+                            clientPoint,
+                            grip));
                 }
                 return;
             }
 
             base.WndProc(ref message);
+        }
+
+        private bool IsManualWindowResizeActive
+        {
+            get { return IsWindowResizeHit(manualResizeHit); }
+        }
+
+        private static bool IsWindowResizeHit(int hit)
+        {
+            return hit == HitLeft ||
+                hit == HitRight ||
+                hit == HitTop ||
+                hit == HitTopLeft ||
+                hit == HitTopRight ||
+                hit == HitBottom ||
+                hit == HitBottomLeft ||
+                hit == HitBottomRight;
+        }
+
+        private void BeginManualWindowResize(int hit)
+        {
+            if (!IsWindowResizeHit(hit) ||
+                WindowState != FormWindowState.Normal)
+            {
+                return;
+            }
+
+            manualResizeHit = hit;
+            manualResizeCursorStart = Cursor.Position;
+            manualResizeBoundsStart = Bounds;
+            Capture = true;
+        }
+
+        private void ContinueManualWindowResize(Point cursorPosition)
+        {
+            if (!IsManualWindowResizeActive ||
+                WindowState != FormWindowState.Normal)
+            {
+                return;
+            }
+
+            var cursorDelta = new Point(
+                cursorPosition.X - manualResizeCursorStart.X,
+                cursorPosition.Y - manualResizeCursorStart.Y);
+            var nextBounds = ResolveManualWindowResizeBounds(
+                manualResizeBoundsStart,
+                cursorDelta,
+                MinimumSize,
+                MaximumSize,
+                manualResizeHit);
+            if (nextBounds != Bounds)
+            {
+                Bounds = nextBounds;
+            }
+        }
+
+        private void EndManualWindowResize(bool releaseCapture)
+        {
+            manualResizeHit = ClientArea;
+            manualResizeCursorStart = Point.Empty;
+            manualResizeBoundsStart = Rectangle.Empty;
+            if (releaseCapture && Capture)
+            {
+                Capture = false;
+            }
+        }
+
+        private static Rectangle ResolveManualWindowResizeBounds(
+            Rectangle startBounds,
+            Point cursorDelta,
+            Size minimumSize,
+            Size maximumSize,
+            int hit)
+        {
+            if (!IsWindowResizeHit(hit))
+            {
+                return startBounds;
+            }
+
+            var resizeLeft = hit == HitLeft ||
+                hit == HitTopLeft ||
+                hit == HitBottomLeft;
+            var resizeRight = hit == HitRight ||
+                hit == HitTopRight ||
+                hit == HitBottomRight;
+            var resizeTop = hit == HitTop ||
+                hit == HitTopLeft ||
+                hit == HitTopRight;
+            var resizeBottom = hit == HitBottom ||
+                hit == HitBottomLeft ||
+                hit == HitBottomRight;
+
+            var left = startBounds.Left;
+            var top = startBounds.Top;
+            var width = startBounds.Width;
+            var height = startBounds.Height;
+            var minimumWidth = Math.Max(1, minimumSize.Width);
+            var minimumHeight = Math.Max(1, minimumSize.Height);
+            var maximumWidth = maximumSize.Width > 0
+                ? Math.Max(minimumWidth, maximumSize.Width)
+                : int.MaxValue;
+            var maximumHeight = maximumSize.Height > 0
+                ? Math.Max(minimumHeight, maximumSize.Height)
+                : int.MaxValue;
+
+            if (resizeLeft)
+            {
+                width = Math.Max(
+                    minimumWidth,
+                    Math.Min(
+                        maximumWidth,
+                        startBounds.Width - cursorDelta.X));
+                left = startBounds.Right - width;
+            }
+            else if (resizeRight)
+            {
+                width = Math.Max(
+                    minimumWidth,
+                    Math.Min(
+                        maximumWidth,
+                        startBounds.Width + cursorDelta.X));
+            }
+
+            if (resizeTop)
+            {
+                height = Math.Max(
+                    minimumHeight,
+                    Math.Min(
+                        maximumHeight,
+                        startBounds.Height - cursorDelta.Y));
+                top = startBounds.Bottom - height;
+            }
+            else if (resizeBottom)
+            {
+                height = Math.Max(
+                    minimumHeight,
+                    Math.Min(
+                        maximumHeight,
+                        startBounds.Height + cursorDelta.Y));
+            }
+
+            return new Rectangle(left, top, width, height);
+        }
+
+        private static int ResolveWindowChromeHitTest(
+            Size clientSize,
+            Point clientPoint,
+            int requestedGrip)
+        {
+            if (clientSize.Width <= 0 ||
+                clientSize.Height <= 0 ||
+                clientPoint.X < 0 ||
+                clientPoint.Y < 0 ||
+                clientPoint.X >= clientSize.Width ||
+                clientPoint.Y >= clientSize.Height)
+            {
+                return ClientArea;
+            }
+
+            var grip = Math.Max(
+                1,
+                Math.Min(
+                    requestedGrip,
+                    Math.Min(clientSize.Width, clientSize.Height) / 2));
+            var left = clientPoint.X < grip;
+            var right = clientPoint.X >= clientSize.Width - grip;
+            var top = clientPoint.Y < grip;
+            var bottom = clientPoint.Y >= clientSize.Height - grip;
+
+            if (left && top)
+            {
+                return HitTopLeft;
+            }
+            if (right && top)
+            {
+                return HitTopRight;
+            }
+            if (left && bottom)
+            {
+                return HitBottomLeft;
+            }
+            if (right && bottom)
+            {
+                return HitBottomRight;
+            }
+            if (left)
+            {
+                return HitLeft;
+            }
+            if (right)
+            {
+                return HitRight;
+            }
+            if (top)
+            {
+                return HitTop;
+            }
+            if (bottom)
+            {
+                return HitBottom;
+            }
+            return ClientArea;
         }
 
         private void NavigationRailRouteRequested(
@@ -1490,6 +1884,10 @@ namespace IiqWorksToolbox
                     }
                 }
                 rightTabs.SelectedTab = profileTab;
+                if (!repositoryLoaded)
+                {
+                    RequestStatusRefresh(null, true);
+                }
             }
             else if (object.ReferenceEquals(
                 route,
@@ -1499,10 +1897,11 @@ namespace IiqWorksToolbox
             }
             else if (object.ReferenceEquals(route, AppRoute.Repository))
             {
-                rightTabs.SelectedTab =
+                rightTabs.SelectedTab = profileTab;
+                configurationWorkbenchPanel.ShowRepositorySource(
                     repositorySource == RepositorySource.Online
-                        ? onlineRepositoryTab
-                        : repositoryTab;
+                        ? ResourceCatalogSource.Online
+                        : ResourceCatalogSource.Local);
             }
             else if (object.ReferenceEquals(route, AppRoute.Diagnostics))
             {
@@ -1536,14 +1935,9 @@ namespace IiqWorksToolbox
             {
                 route = AppRoute.ConfigurationSwitch;
             }
-            else if (object.ReferenceEquals(selectedPage, repositoryTab))
-            {
-                route = AppRoute.Repository;
-            }
             else if (object.ReferenceEquals(selectedPage, onlineRepositoryTab))
             {
-                route = AppRoute.Repository;
-                repositorySource = RepositorySource.Online;
+                route = AppRoute.Configuration;
             }
             else if (object.ReferenceEquals(selectedPage, licenseTab))
             {
@@ -1580,6 +1974,180 @@ namespace IiqWorksToolbox
                 return navigationRail != null &&
                     navigationRail.Dock == DockStyle.Fill &&
                     !rightTabs.HeadersVisible;
+            }
+        }
+
+        internal bool WindowChromeConfiguredForProbe
+        {
+            get
+            {
+                var parameters = CreateParams;
+                return FormBorderStyle == FormBorderStyle.None &&
+                    (parameters.Style & WindowResizeFrameStyle) == 0 &&
+                    windowDragSurfaceCount >= 9;
+            }
+        }
+
+        internal bool HeaderLayoutStableForProbe
+        {
+            get { return headerLayoutStableForProbe; }
+        }
+
+        internal bool NavigationContextLayoutStableForProbe
+        {
+            get
+            {
+                return navigationRail != null &&
+                    navigationRail.ContextCardLayoutStableForProbe;
+            }
+        }
+
+        internal bool PathSettingsLayoutStableForProbe
+        {
+            get
+            {
+                return pathSettingsPanel != null &&
+                    pathSettingsPanel.LayoutStableForProbe;
+            }
+        }
+
+        internal bool DeviceManagerLayoutStableForProbe
+        {
+            get
+            {
+                return deviceManagerPanel != null &&
+                    deviceManagerPanel.LayoutStableForProbe;
+            }
+        }
+
+        internal bool DeviceManagerReportActionsVisibleForProbe
+        {
+            get
+            {
+                return deviceManagerPanel != null &&
+                    deviceManagerPanel.ReportActionsVisibleForProbe;
+            }
+        }
+
+        internal bool WindowChromeHitTestsStableForProbe
+        {
+            get
+            {
+                var size = new Size(800, 600);
+                const int grip = 10;
+                return ResolveWindowChromeHitTest(
+                        size,
+                        new Point(0, 0),
+                        grip) == HitTopLeft &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(799, 0),
+                        grip) == HitTopRight &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(0, 599),
+                        grip) == HitBottomLeft &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(799, 599),
+                        grip) == HitBottomRight &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(0, 300),
+                        grip) == HitLeft &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(799, 300),
+                        grip) == HitRight &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(400, 0),
+                        grip) == HitTop &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(400, 599),
+                        grip) == HitBottom &&
+                    ResolveWindowChromeHitTest(
+                        size,
+                        new Point(400, 300),
+                        grip) == ClientArea;
+            }
+        }
+
+        internal bool WindowManualResizeBoundsStableForProbe
+        {
+            get
+            {
+                var start = new Rectangle(100, 100, 800, 600);
+                var minimum = new Size(500, 400);
+                var maximum = new Size(1000, 800);
+                var delta = new Point(50, 30);
+                return ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitLeft) == new Rectangle(150, 100, 750, 600) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitRight) == new Rectangle(100, 100, 850, 600) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitTop) == new Rectangle(100, 130, 800, 570) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitBottom) == new Rectangle(100, 100, 800, 630) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitTopLeft) == new Rectangle(150, 130, 750, 570) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitTopRight) == new Rectangle(100, 130, 850, 570) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitBottomLeft) == new Rectangle(150, 100, 750, 630) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        HitBottomRight) == new Rectangle(100, 100, 850, 630) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        new Point(500, 400),
+                        minimum,
+                        maximum,
+                        HitTopLeft) == new Rectangle(400, 300, 500, 400) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        new Point(-400, -300),
+                        minimum,
+                        maximum,
+                        HitTopLeft) == new Rectangle(-100, -100, 1000, 800) &&
+                    ResolveManualWindowResizeBounds(
+                        start,
+                        delta,
+                        minimum,
+                        maximum,
+                        ClientArea) == start;
             }
         }
 
@@ -1625,8 +2193,11 @@ namespace IiqWorksToolbox
                 if (object.ReferenceEquals(activeRoute, AppRoute.Configuration))
                 {
                     return object.ReferenceEquals(
-                        rightTabs.SelectedTab,
-                        profileTab);
+                            rightTabs.SelectedTab,
+                            profileTab) ||
+                        object.ReferenceEquals(
+                            rightTabs.SelectedTab,
+                            onlineRepositoryTab);
                 }
                 if (object.ReferenceEquals(
                     activeRoute,
@@ -1685,7 +2256,9 @@ namespace IiqWorksToolbox
 
         internal void ShowRepositoryPage()
         {
-            NavigateToRoute(AppRoute.Repository, RepositorySource.Local);
+            NavigateToRoute(AppRoute.Configuration, RepositorySource.Local);
+            configurationWorkbenchPanel.ShowRepositorySource(
+                ResourceCatalogSource.Local);
         }
 
         internal void ShowConfigurationSwitchPage()
@@ -1722,11 +2295,28 @@ namespace IiqWorksToolbox
         internal void ShowOnlineRepositoryPage(bool preview)
         {
             onlineRepositoryLoaded = true;
-            NavigateToRoute(AppRoute.Repository, RepositorySource.Online);
+            rightTabs.SelectedTab = onlineRepositoryTab;
+            SynchronizeNavigationRoute();
             if (preview)
             {
                 onlineRepositoryPanel.LoadPreviewData();
             }
+        }
+
+        private int QueueWorkbenchOnlineDownloads(
+            IEnumerable<CockpitDownloadSelection> selections)
+        {
+            return onlineRepositoryPanel == null
+                ? 0
+                : onlineRepositoryPanel.EnqueueSelections(selections);
+        }
+
+        private void ReturnToConfigurationOnline()
+        {
+            rightTabs.SelectedTab = profileTab;
+            configurationWorkbenchPanel.ShowRepositorySource(
+                ResourceCatalogSource.Online);
+            SynchronizeNavigationRoute();
         }
 
         internal bool SelectOnlinePackageTypeForPreview(string packageType)
@@ -2019,6 +2609,199 @@ namespace IiqWorksToolbox
             }
         }
 
+        internal bool WorkbenchSourceButtonsLabeledForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SourceButtonsLabeledForProbe;
+            }
+        }
+
+        internal bool WorkbenchSourceButtonsCompactForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SourceButtonsCompactForProbe;
+            }
+        }
+
+        internal int WorkbenchSourceButtonWidthForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SourceButtonWidthForProbe;
+            }
+        }
+
+        internal int WorkbenchSourceButtonHeightForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SourceButtonHeightForProbe;
+            }
+        }
+
+        internal int WorkbenchSourceButtonGapForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SourceButtonGapForProbe;
+            }
+        }
+
+        internal string WorkbenchSourceButtonGeometryForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .SourceButtonGeometryForProbe;
+            }
+        }
+
+        internal bool WorkbenchIconGuidanceForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .IconGuidanceForProbe;
+            }
+        }
+
+        internal bool WorkbenchOnlineQueueButtonAdjacentForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .OnlineQueueButtonAdjacentForProbe;
+            }
+        }
+
+        internal bool WorkbenchSystemIconLibraryForProbe
+        {
+            get { return ToolboxTheme.SystemIconLibraryAvailableForProbe; }
+        }
+
+        internal bool WorkbenchOnlineAllTypesAvailableForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .OnlineAllTypesAvailableForProbe;
+            }
+        }
+
+        internal bool WorkbenchLocalAllTypesAvailableForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .LocalAllTypesAvailableForProbe;
+            }
+        }
+
+        internal bool WorkbenchTypeFiltersBilingualForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .TypeFiltersBilingualForProbe;
+            }
+        }
+
+        internal bool WorkbenchResourceDetailsAndVersionsVisibleForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .ResourceDetailsAndVersionsVisibleForProbe;
+            }
+        }
+
+        internal bool WorkbenchOnlineDirectInstallReadyForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .OnlineDirectInstallReadyForProbe;
+            }
+        }
+
+        internal bool ExerciseWorkbenchOnlineMultiSelectForPreview()
+        {
+            return configurationWorkbenchPanel
+                .ExerciseOnlineMultiSelectForPreview();
+        }
+
+        internal bool ExerciseWorkbenchOnlineQueueForPreview()
+        {
+            return configurationWorkbenchPanel
+                    .ExerciseOnlineQueueForPreview() &&
+                onlineRepositoryPanel.QueuedDownloadCountForTesting == 2;
+        }
+
+        internal bool ExerciseWorkbenchOnlineDirectInstallForPreview()
+        {
+            return configurationWorkbenchPanel
+                .ExerciseOnlineDirectInstallForPreview();
+        }
+
+        internal bool WorkbenchLocalOnlyKopInstallableForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .LocalOnlyKopInstallableForProbe;
+            }
+        }
+
+        internal bool WorkbenchLocalFolderGuidanceForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .LocalFolderGuidanceForProbe;
+            }
+        }
+
+        internal bool ExerciseWorkbenchLocalVersionSelectionForPreview()
+        {
+            return configurationWorkbenchPanel
+                .ExerciseLocalVersionSelectionForPreview();
+        }
+
+        internal bool WorkbenchLocalNonKopRejectedForPreview
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .LocalNonKopRejectedForPreview();
+            }
+        }
+
+        internal bool WorkbenchOnlineNonKopFilesRemainNonKopForProbe
+        {
+            get
+            {
+                return configurationWorkbenchPanel
+                    .OnlineNonKopFilesRemainNonKopForProbe;
+            }
+        }
+
+        internal bool ExerciseWorkbenchOnlineTypeDownloadForPreview(
+            string type,
+            bool expectKopImport)
+        {
+            return configurationWorkbenchPanel
+                .ExerciseOnlineTypeDownloadForPreview(
+                    type,
+                    expectKopImport);
+        }
+
         internal bool WorkbenchDragThresholdConfiguredForProbe
         {
             get
@@ -2133,6 +2916,13 @@ namespace IiqWorksToolbox
         {
             return configurationWorkbenchPanel
                 .CreateDragTokenForPreview(resourceId);
+        }
+
+        internal ConfigurationResourceDragToken
+            CreateWorkbenchOnlineDragTokenForPreview(string resourceId)
+        {
+            return configurationWorkbenchPanel
+                .CreateOnlineDragTokenForPreview(resourceId);
         }
 
         internal ConfigurationWorkbenchDecision
@@ -2426,6 +3216,11 @@ namespace IiqWorksToolbox
                 row.Tag = profile;
                 row.Cells["ProfileLocation"].ToolTipText =
                     "打开目录并定位 " + Path.GetFileName(profile.FilePath);
+                row.Cells["Action"].ToolTipText = isActive
+                    ? "当前配置"
+                    : blocked
+                        ? "关闭 Sim 后切换"
+                        : "切换到此配置";
                 if (isActive)
                 {
                     row.DefaultCellStyle.BackColor =
@@ -3086,21 +3881,24 @@ namespace IiqWorksToolbox
             var text = Convert.ToString(e.FormattedValue) ?? string.Empty;
             var current = text == "当前配置";
             var blocked = text == "Sim 运行中";
-            var buttonBounds = new Rectangle(
-                e.CellBounds.Left + 15,
-                e.CellBounds.Top + 7,
-                Math.Max(20, e.CellBounds.Width - 30),
-                Math.Max(20, e.CellBounds.Height - 14));
+            var buttonBounds = ToolboxTheme.CenterSquare(
+                e.CellBounds,
+                Math.Min(32, Math.Max(20, e.CellBounds.Height - 10)));
 
             ToolboxTheme.PaintGridActionButton(
                 e.Graphics,
                 buttonBounds,
-                text,
+                string.Empty,
                 current
                     ? ToolboxButtonTone.Success
                     : blocked
                         ? ToolboxButtonTone.Disabled
                         : ToolboxButtonTone.Secondary);
+            ToolboxTheme.PaintLineIcon(
+                e.Graphics,
+                buttonBounds,
+                ToolboxIconKind.Activate,
+                blocked ? ToolboxTheme.Muted : Color.White);
             e.Handled = true;
         }
 
@@ -3812,6 +4610,15 @@ namespace IiqWorksToolbox
             }
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                actionToolTip.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (configurationWorkbenchBusy &&
@@ -3880,6 +4687,7 @@ namespace IiqWorksToolbox
             subtitleLabel.Location = new Point(22, 69);
             subtitleLabel.MaximumSize = new Size(620, 38);
             subtitleLabel.AutoSize = true;
+            subtitleLabel.Visible = !string.IsNullOrWhiteSpace(subtitle);
             card.Controls.Add(subtitleLabel);
         }
 
@@ -3910,6 +4718,7 @@ namespace IiqWorksToolbox
                 Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleCenter,
                 Padding = new Padding(6, 0, 6, 0),
+                AutoEllipsis = true,
             };
         }
 
@@ -3920,20 +4729,9 @@ namespace IiqWorksToolbox
 
         private static Icon LoadApplicationIcon()
         {
-            try
-            {
-                var associatedIcon =
-                    Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                if (associatedIcon != null)
-                {
-                    return associatedIcon;
-                }
-            }
-            catch
-            {
-                // The generated fallback keeps the title-bar identity intact.
-            }
-
+            // Keep the desktop/shortcut asset unchanged, but use a dedicated
+            // small-frame rendering in the title bar. Scaling the full-size
+            // gear down to 16 px made its white body look like a flag.
             return CreateToolboxIcon();
         }
 
@@ -3943,6 +4741,7 @@ namespace IiqWorksToolbox
             using (var graphics = Graphics.FromImage(bitmap))
             using (var brush = new SolidBrush(AccentColor))
             using (var gearBrush = new SolidBrush(Color.White))
+            using (var centerBrush = new SolidBrush(AccentColor))
             {
                 graphics.SmoothingMode =
                     System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -3955,7 +4754,7 @@ namespace IiqWorksToolbox
                     var centerAngle = (-90D + (tooth * 45D)) *
                         Math.PI / 180D;
                     var offsets = new[] { -18D, -12D, 12D, 18D };
-                    var radii = new[] { 8.5D, 11.5D, 11.5D, 8.5D };
+                    var radii = new[] { 5.9D, 8.2D, 8.2D, 5.9D };
                     for (var part = 0; part < offsets.Length; part++)
                     {
                         var angle = centerAngle +
@@ -3967,7 +4766,7 @@ namespace IiqWorksToolbox
                 }
 
                 graphics.FillPolygon(gearBrush, points.ToArray());
-                graphics.FillEllipse(brush, 12.6F, 12.6F, 6.8F, 6.8F);
+                graphics.FillEllipse(centerBrush, 14.4F, 14.4F, 3.2F, 3.2F);
                 return Icon.FromHandle(bitmap.GetHicon());
             }
         }

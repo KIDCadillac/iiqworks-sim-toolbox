@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -16,11 +17,22 @@ namespace IiqWorksToolbox
     /// </summary>
     internal sealed class ConfigurationWorkbenchPanel : UserControl
     {
+        private sealed class CatalogTypeOption
+        {
+            internal string Value { get; set; }
+            internal string Label { get; set; }
+
+            public override string ToString()
+            {
+                return Label ?? string.Empty;
+            }
+        }
+
         private const string CatalogDragFormat =
             "IiqWorksToolbox.CatalogResourceDragToken/1";
         private const string BoundPackageDragFormat =
             "IiqWorksToolbox.BoundPackageDragToken/1";
-        private const int ActionRailWidth = 104;
+        private const int ActionRailWidth = 76;
 
         private readonly ToolboxService service;
         private readonly Action requestRepositoryRefresh;
@@ -32,6 +44,8 @@ namespace IiqWorksToolbox
         private readonly Action<string> deleteProfile;
         private readonly Func<string, OperationResult> switchProfile;
         private readonly Action showFullOnlineRepository;
+        private readonly Func<IEnumerable<CockpitDownloadSelection>, int>
+            enqueueOnlineDownloads;
         private readonly Action<bool> setExternalBusy;
 
         private readonly TableLayoutPanel workspaceLayout;
@@ -57,6 +71,7 @@ namespace IiqWorksToolbox
         private readonly Panel installProgressTrack;
         private readonly Panel installProgressFill;
         private readonly System.Windows.Forms.Timer installProgressTimer;
+        private readonly ToolTip workbenchToolTip;
 
         private readonly Button localSourceButton;
         private readonly Button onlineSourceButton;
@@ -65,7 +80,11 @@ namespace IiqWorksToolbox
         private readonly TextBox localSearchBox;
         private readonly Label localState;
         private readonly Button localRefreshButton;
+        private readonly DarkComboBox localTypeFilterBox;
         private readonly DataGridView localGrid;
+        private readonly Label localDescription;
+        private readonly ComboBox localVersionBox;
+        private readonly Button localFolderButton;
         private readonly Button addLocalButton;
 
         private readonly Label onlineState;
@@ -73,14 +92,19 @@ namespace IiqWorksToolbox
         private readonly Button onlineRefreshButton;
         private readonly Button fullOnlineButton;
         private readonly TextBox onlineSearchBox;
+        private readonly DarkComboBox onlineTypeFilterBox;
         private readonly DataGridView onlineGrid;
+        private readonly Label onlineDescription;
         private readonly ComboBox onlineVersionBox;
         private readonly Button onlineDownloadButton;
+        private readonly Button onlineQueueButton;
         private readonly Button importDownloadedButton;
 
         private List<KopProfileInfo> profiles = new List<KopProfileInfo>();
         private List<RepositoryPackageInfo> localRepositoryRecords =
             new List<RepositoryPackageInfo>();
+        private List<LocalResourceInfo> localCatalogRecords =
+            new List<LocalResourceInfo>();
         private List<ResourceCatalogItem> localResources =
             new List<ResourceCatalogItem>();
         private List<CockpitCatalogItem> onlineItems =
@@ -93,11 +117,16 @@ namespace IiqWorksToolbox
                 false);
         private readonly Dictionary<string, string> onlineExactVersions =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> localExactVersions =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> localResourceLocations =
+            new Dictionary<string, string>(StringComparer.Ordinal);
 
         private string activeProfileName;
         private string selectedProfileName;
         private int blockingProcessCount;
         private bool suppressProfileEvents;
+        private bool suppressLocalEvents;
         private bool suppressOnlineEvents;
         private bool operationRunning;
         private bool previewMode;
@@ -106,6 +135,7 @@ namespace IiqWorksToolbox
         private long interactionGeneration;
         private int networkCallCount;
         private int mutationCallCount;
+        private int previewOnlineDirectInstallCount;
         private CockpitDownloadItemResult lastDownloadedItem;
         private CancellationTokenSource onlineDownloadCancellation;
         private ResourceCatalogSource selectedSource =
@@ -130,6 +160,8 @@ namespace IiqWorksToolbox
             Action<string> deleteProfile,
             Func<string, OperationResult> switchProfile,
             Action showFullOnlineRepository,
+            Func<IEnumerable<CockpitDownloadSelection>, int>
+                enqueueOnlineDownloads,
             Action<bool> setExternalBusy)
         {
             if (service == null)
@@ -147,6 +179,7 @@ namespace IiqWorksToolbox
             this.deleteProfile = deleteProfile;
             this.switchProfile = switchProfile;
             this.showFullOnlineRepository = showFullOnlineRepository;
+            this.enqueueOnlineDownloads = enqueueOnlineDownloads;
             this.setExternalBusy = setExternalBusy;
 
             Size = new Size(1000, 680);
@@ -156,6 +189,14 @@ namespace IiqWorksToolbox
                 "Microsoft YaHei UI",
                 8.5F,
                 FontStyle.Regular);
+            workbenchToolTip = new ToolTip
+            {
+                AutomaticDelay = 250,
+                AutoPopDelay = 7000,
+                InitialDelay = 250,
+                ReshowDelay = 80,
+                ShowAlways = true,
+            };
 
             workspaceLayout = new TableLayoutPanel
             {
@@ -222,20 +263,29 @@ namespace IiqWorksToolbox
                 out localSearchBox,
                 out localState,
                 out localRefreshButton,
+                out localTypeFilterBox,
                 out localGrid,
+                out localDescription,
+                out localVersionBox,
+                out localFolderButton,
                 out addLocalButton,
                 out onlineState,
                 out onlineLoginButton,
                 out onlineRefreshButton,
                 out fullOnlineButton,
                 out onlineSearchBox,
+                out onlineTypeFilterBox,
                 out onlineGrid,
+                out onlineDescription,
                 out onlineVersionBox,
                 out onlineDownloadButton,
+                out onlineQueueButton,
                 out importDownloadedButton);
             repositoryPane.Margin = new Padding(4, 0, 0, 0);
             workspaceLayout.Controls.Add(repositoryPane, 2, 0);
 
+            RefreshLocalTypeFilter();
+            RefreshOnlineTypeFilter();
             WireEvents();
             SelectSource(ResourceCatalogSource.Local);
             UpdateControlState();
@@ -268,30 +318,36 @@ namespace IiqWorksToolbox
                     .Where(item => item != null)
                     .Select(CloneRepositoryRecord)
                     .ToList();
+                localCatalogRecords = (status.LocalResources ??
+                    new List<LocalResourceInfo>())
+                    .Where(item => item != null)
+                    .Select(CloneLocalResource)
+                    .ToList();
             }
 
             refreshRevision++;
             PopulateProfiles(selectedProfileName);
             RebuildResourceSnapshot();
             PopulatePackageGrid();
+            RefreshLocalTypeFilter();
             PopulateLocalGrid();
             UpdateProfileState();
             localState.Text = repositoryRefreshed &&
                 !repositoryRefreshSucceeded
-                ? localRepositoryRecords.Count == 0
+                ? localCatalogRecords.Count == 0
                     ? "本地仓库更新失败；尚无可用快照。"
                     : string.Format(
                         "本地仓库更新失败 · 保留上次成功读取的 {0} 个精确版本",
-                        localRepositoryRecords.Count)
+                        localCatalogRecords.Count)
                 : repositoryRefreshSucceeded
                 ? string.Format(
-                    "本地仓库已刷新 · {0} 个精确版本",
-                    localRepositoryRecords.Count)
-                : localRepositoryRecords.Count == 0
+                    "本地资源已刷新 · {0} 个精确版本",
+                    localCatalogRecords.Count)
+                : localCatalogRecords.Count == 0
                     ? "本地仓库尚未读取；点击“更新本地资源”。"
                     : string.Format(
                         "沿用已加载目录 · {0} 个精确版本",
-                        localRepositoryRecords.Count);
+                        localCatalogRecords.Count);
             UpdateControlState();
         }
 
@@ -300,7 +356,10 @@ namespace IiqWorksToolbox
             CancelOnlineDownload();
             profiles.Clear();
             localRepositoryRecords.Clear();
+            localCatalogRecords.Clear();
             localResources.Clear();
+            localResourceLocations.Clear();
+            localExactVersions.Clear();
             onlineResources.Clear();
             interactionSnapshot = new ConfigurationWorkbenchSnapshot(
                 new ResourceCatalogItem[0],
@@ -315,6 +374,7 @@ namespace IiqWorksToolbox
             suppressProfileEvents = false;
             packageGrid.Rows.Clear();
             localGrid.Rows.Clear();
+            localVersionBox.Items.Clear();
             profileSummary.Text = "正在切换 Sim 版本并重新读取配置……";
             activeProfileMarker.Text = "切换中";
             localState.Text = "等待新版本的本地仓库快照。";
@@ -328,6 +388,7 @@ namespace IiqWorksToolbox
             operationRunning = false;
             networkCallCount = 0;
             mutationCallCount = 0;
+            previewOnlineDirectInstallCount = 0;
             onlineLoggedIn = true;
             activeProfileName = "pipeline-simulator";
             blockingProcessCount = 0;
@@ -372,6 +433,14 @@ namespace IiqWorksToolbox
                 },
                 new RepositoryPackageInfo
                 {
+                    Name = "iiQKA.Vision",
+                    Version = "2.0.0",
+                    Sha256 = new string('D', 64),
+                    ControllerCompatibility = "KSS 9.x",
+                    SimCompatibility = "iiQWorks.Sim 1.3",
+                },
+                new RepositoryPackageInfo
+                {
                     Name = "GripperControl",
                     Version = "1.4.2",
                     Sha256 = new string('C', 64),
@@ -379,6 +448,83 @@ namespace IiqWorksToolbox
                     SimCompatibility = "iiQWorks.Sim 1.3",
                 },
             };
+            localCatalogRecords = localRepositoryRecords
+                .Select(record => NewPreviewLocalResource(
+                    "kop",
+                    record.Name,
+                    record.Name,
+                    record.Version,
+                    true,
+                    record.Sha256,
+                    record.IsLoadedByActiveProfile))
+                .Concat(new[]
+                {
+                    NewPreviewLocalResource(
+                        "application",
+                        "preview-runtime",
+                        "iiQWorks Runtime",
+                        "1.1.0",
+                        false,
+                        string.Empty,
+                        false),
+                    NewPreviewLocalResource(
+                        "bundle",
+                        "preview-bundle",
+                        "KUKA Engineering Bundle",
+                        "3.2.0",
+                        false,
+                        string.Empty,
+                        false),
+                    NewPreviewLocalResource(
+                        "devicedescription",
+                        "preview-device-description",
+                        "PROFINET Device Description",
+                        "3.0.1",
+                        false,
+                        string.Empty,
+                        false),
+                    NewPreviewLocalResource(
+                        "kip",
+                        "preview-reporting",
+                        "KUKA Reporting",
+                        "1.1.1",
+                        false,
+                        string.Empty,
+                        false),
+                    NewPreviewLocalResource(
+                        "os",
+                        "preview-controller-image",
+                        "KUKA System Image",
+                        "9.2.0",
+                        false,
+                        string.Empty,
+                        false),
+                    NewPreviewLocalResource(
+                        "script",
+                        "preview-commissioning-script",
+                        "Commissioning Script",
+                        "1.0.0",
+                        false,
+                        string.Empty,
+                        false),
+                    NewPreviewLocalResource(
+                        "swu",
+                        "preview-base-system",
+                        "iiQKA Base System",
+                        "2.1.5",
+                        false,
+                        string.Empty,
+                        false),
+                    NewPreviewLocalResource(
+                        "vcmx",
+                        "preview-visual-component",
+                        "KUKA Visual Component",
+                        "4.10.0",
+                        false,
+                        string.Empty,
+                        false),
+                })
+                .ToList();
 
             onlineItems = new List<CockpitCatalogItem>
             {
@@ -397,15 +543,33 @@ namespace IiqWorksToolbox
                     "iiQWorks Runtime",
                     "Application",
                     new[] { "1.1.0" }),
+                NewPreviewOnlineItem(
+                    "preview-controller-image",
+                    "KUKA System Image",
+                    "OS",
+                    new[] { "9.2.0" }),
+                NewPreviewOnlineItem(
+                    "preview-device-description",
+                    "PROFINET Device Description",
+                    "DeviceDescription",
+                    new[] { "3.0.1" }),
+                NewPreviewOnlineItem(
+                    "preview-visual-component",
+                    "KUKA Visual Component",
+                    "VCMX",
+                    new[] { "4.10.0" }),
             };
             onlineExactVersions.Clear();
+            localExactVersions.Clear();
             lastDownloadedItem = null;
             refreshRevision++;
 
             PopulateProfiles(activeProfileName);
             RebuildResourceSnapshot();
             PopulatePackageGrid();
+            RefreshLocalTypeFilter();
             PopulateLocalGrid();
+            RefreshOnlineTypeFilter();
             PopulateOnlineGrid();
             UpdateProfileState();
             localState.Text = "预览数据 · 本地资源不会写入真实配置";
@@ -497,11 +661,167 @@ namespace IiqWorksToolbox
         {
             get
             {
-                return Math.Abs(
-                        localSourceButton.Width -
-                        onlineSourceButton.Width) <= 1 &&
+                var sourceSwitch = localSourceButton.Parent as TableLayoutPanel;
+                var expectedGap = ScaleLogical(sourceSwitch, 8);
+                return sourceSwitch != null &&
+                    object.ReferenceEquals(
+                        onlineSourceButton.Parent,
+                        sourceSwitch) &&
+                    localSourceButton.Width == onlineSourceButton.Width &&
                     localSourceButton.Height == onlineSourceButton.Height &&
-                    localSourceButton.Top == onlineSourceButton.Top;
+                    localSourceButton.Top == onlineSourceButton.Top &&
+                    onlineSourceButton.Left - localSourceButton.Right ==
+                        expectedGap &&
+                    localSourceButton.Margin == onlineSourceButton.Margin &&
+                    localSourceButton.Padding == onlineSourceButton.Padding &&
+                    localSourceButton.FlatAppearance.BorderSize ==
+                        onlineSourceButton.FlatAppearance.BorderSize &&
+                    localSourceButton.FlatAppearance.BorderSize == 1 &&
+                    localSourceButton.Font.Equals(onlineSourceButton.Font) &&
+                    localSourceButton.TextAlign ==
+                        onlineSourceButton.TextAlign &&
+                    localSourceButton.TextImageRelation ==
+                        TextImageRelation.ImageBeforeText &&
+                    onlineSourceButton.TextImageRelation ==
+                        TextImageRelation.ImageBeforeText &&
+                    localSourceButton.Image != null &&
+                    onlineSourceButton.Image != null;
+            }
+        }
+
+        internal bool SourceButtonsLabeledForProbe
+        {
+            get
+            {
+                return string.Equals(
+                        localSourceButton.Text,
+                        "本地",
+                        StringComparison.Ordinal) &&
+                    string.Equals(
+                        onlineSourceButton.Text,
+                        "在线",
+                        StringComparison.Ordinal) &&
+                    string.Equals(
+                        localSourceButton.AccessibleName,
+                        "本地仓库",
+                        StringComparison.Ordinal) &&
+                    string.Equals(
+                        onlineSourceButton.AccessibleName,
+                        "在线仓库",
+                        StringComparison.Ordinal);
+            }
+        }
+
+        internal bool SourceButtonsCompactForProbe
+        {
+            get
+            {
+                var sourceSwitch = localSourceButton.Parent;
+                var minimumWidth = ScaleLogical(sourceSwitch, 96);
+                var maximumWidth = ScaleLogical(sourceSwitch, 108);
+                var minimumHeight = ScaleLogical(sourceSwitch, 32);
+                return localSourceButton.Width >= minimumWidth &&
+                    localSourceButton.Width <= maximumWidth &&
+                    onlineSourceButton.Width >= minimumWidth &&
+                    onlineSourceButton.Width <= maximumWidth &&
+                    localSourceButton.Height >= minimumHeight &&
+                    localSourceButton.Width >=
+                        localSourceButton.Height * 2;
+            }
+        }
+
+        internal int SourceButtonWidthForProbe
+        {
+            get { return localSourceButton.Width; }
+        }
+
+        internal int SourceButtonHeightForProbe
+        {
+            get { return localSourceButton.Height; }
+        }
+
+        internal int SourceButtonGapForProbe
+        {
+            get
+            {
+                return onlineSourceButton.Left - localSourceButton.Right;
+            }
+        }
+
+        internal string SourceButtonGeometryForProbe
+        {
+            get
+            {
+                return string.Format(
+                    "{0},{1},{2},{3}|{4},{5},{6},{7}",
+                    localSourceButton.Left,
+                    localSourceButton.Top,
+                    localSourceButton.Width,
+                    localSourceButton.Height,
+                    onlineSourceButton.Left,
+                    onlineSourceButton.Top,
+                    onlineSourceButton.Width,
+                    onlineSourceButton.Height);
+            }
+        }
+
+        internal bool IconGuidanceForProbe
+        {
+            get
+            {
+                var actionButtons = new[]
+                {
+                    switchProfileButton,
+                    createProfileButton,
+                    cloneProfileButton,
+                    renameProfileButton,
+                    deleteProfileButton,
+                    removePackageButton,
+                    localRefreshButton,
+                    localFolderButton,
+                    addLocalButton,
+                    onlineLoginButton,
+                    onlineRefreshButton,
+                    fullOnlineButton,
+                    onlineDownloadButton,
+                    onlineQueueButton,
+                    importDownloadedButton,
+                };
+                return actionButtons.All(button =>
+                        button != null &&
+                        string.IsNullOrEmpty(button.Text) &&
+                        button.Image != null &&
+                        !string.IsNullOrWhiteSpace(button.AccessibleName)) &&
+                    SourceButtonsLabeledForProbe &&
+                    localSourceButton.Image != null &&
+                    onlineSourceButton.Image != null &&
+                    string.IsNullOrEmpty(addDropLabel.Text) &&
+                    string.IsNullOrEmpty(removeDropLabel.Text) &&
+                    !string.IsNullOrWhiteSpace(
+                        addDropZone.AccessibleDescription) &&
+                    !string.IsNullOrWhiteSpace(
+                        removeDropZone.AccessibleDescription);
+            }
+        }
+
+        internal bool OnlineQueueButtonAdjacentForProbe
+        {
+            get
+            {
+                var layout = onlineDownloadButton.Parent as TableLayoutPanel;
+                return layout != null &&
+                    object.ReferenceEquals(layout, onlineQueueButton.Parent) &&
+                    object.ReferenceEquals(
+                        layout,
+                        importDownloadedButton.Parent) &&
+                    layout.GetColumn(onlineDownloadButton) == 2 &&
+                    layout.GetColumn(onlineQueueButton) == 3 &&
+                    layout.GetColumn(importDownloadedButton) == 4 &&
+                    string.Equals(
+                        onlineQueueButton.AccessibleName,
+                        "添加到下载队列",
+                        StringComparison.Ordinal) &&
+                    onlineQueueButton.Image != null;
             }
         }
 
@@ -569,7 +889,8 @@ namespace IiqWorksToolbox
                     addDropLabel.AllowDrop &&
                     packageGrid.AllowDrop &&
                     removeDropZone.AllowDrop &&
-                    removeDropLabel.AllowDrop;
+                    removeDropLabel.AllowDrop &&
+                    removePackageButton.AllowDrop;
             }
         }
 
@@ -618,6 +939,421 @@ namespace IiqWorksToolbox
             return selectedSource == source;
         }
 
+        internal void ShowRepositorySource(ResourceCatalogSource source)
+        {
+            SelectSource(source);
+        }
+
+        internal bool OnlineAllTypesAvailableForProbe
+        {
+            get
+            {
+                var required = new[]
+                {
+                    "application",
+                    "bundle",
+                    "devicedescription",
+                    "kop",
+                    "kip",
+                    "os",
+                    "script",
+                    "swu",
+                    "vcmx",
+                };
+                var available = onlineTypeFilterBox.Items
+                    .Cast<object>()
+                    .Select(item => item as CatalogTypeOption)
+                    .Where(item => item != null)
+                    .Select(item => NormalizeCatalogType(item.Value))
+                    .ToArray();
+                return required.All(type => available.Contains(
+                    type,
+                    StringComparer.OrdinalIgnoreCase));
+            }
+        }
+
+        internal bool LocalAllTypesAvailableForProbe
+        {
+            get
+            {
+                var required = new[]
+                {
+                    "application",
+                    "bundle",
+                    "devicedescription",
+                    "kop",
+                    "kip",
+                    "os",
+                    "script",
+                    "swu",
+                    "vcmx",
+                };
+                var available = localTypeFilterBox.Items
+                    .Cast<object>()
+                    .Select(item => item as CatalogTypeOption)
+                    .Where(item => item != null)
+                    .Select(item => NormalizeCatalogType(item.Value))
+                    .ToArray();
+                return required.All(type => available.Contains(
+                    type,
+                    StringComparer.OrdinalIgnoreCase));
+            }
+        }
+
+        internal bool TypeFiltersBilingualForProbe
+        {
+            get
+            {
+                return TypeFilterIsBilingual(localTypeFilterBox) &&
+                    TypeFilterIsBilingual(onlineTypeFilterBox);
+            }
+        }
+
+        internal bool ResourceDetailsAndVersionsVisibleForProbe
+        {
+            get
+            {
+                return localDescription.Visible &&
+                    onlineDescription.Text.Contains("简介 / Description") &&
+                    localDescription.Text.Contains("简介 / Description") &&
+                    localVersionBox.Items.Count > 0 &&
+                    onlineVersionBox.Items.Count > 0 &&
+                    string.Equals(
+                        localVersionBox.AccessibleName,
+                        "本地资源精确版本 / Local exact version",
+                        StringComparison.Ordinal) &&
+                    string.Equals(
+                        onlineVersionBox.AccessibleName,
+                        "在线资源精确版本 / Online exact version",
+                        StringComparison.Ordinal);
+            }
+        }
+
+        internal bool OnlineDirectInstallReadyForProbe
+        {
+            get
+            {
+                var resource = onlineResources.FirstOrDefault(item =>
+                    IsKop(item.ResourceType));
+                if (resource == null)
+                {
+                    return false;
+                }
+                var decision = ConfigurationWorkbenchPolicy.EvaluateAdd(
+                    interactionSnapshot,
+                    ConfigurationResourceDragToken.FromSnapshot(
+                        interactionSnapshot,
+                        resource));
+                return decision.Allowed && string.Equals(
+                    decision.Code,
+                    ConfigurationWorkbenchDecisionCodes.OnlineReady,
+                    StringComparison.Ordinal);
+            }
+        }
+
+        internal bool ExerciseOnlineMultiSelectForPreview()
+        {
+            if (!previewMode || !onlineGrid.MultiSelect ||
+                onlineGrid.Rows.Count < 2)
+            {
+                return false;
+            }
+            onlineGrid.ClearSelection();
+            onlineGrid.CurrentCell = onlineGrid.Rows[0].Cells[0];
+            onlineGrid.Rows[0].Selected = true;
+            onlineGrid.Rows[1].Selected = true;
+            var selected = SelectedOnlineItems();
+            if (selected.Count != 2 || selected.Any(item =>
+                    string.IsNullOrWhiteSpace(SelectedOnlineVersion(item))))
+            {
+                return false;
+            }
+            var networkBefore = networkCallCount;
+            var mutationsBefore = mutationCallCount;
+            DownloadSelectedOnlineAsync().GetAwaiter().GetResult();
+            return networkCallCount == networkBefore &&
+                mutationCallCount == mutationsBefore &&
+                lastDownloadedItem != null &&
+                lastDownloadedItem.Success;
+        }
+
+        internal bool ExerciseOnlineQueueForPreview()
+        {
+            if (!previewMode || enqueueOnlineDownloads == null ||
+                !onlineGrid.MultiSelect || onlineGrid.Rows.Count < 2)
+            {
+                return false;
+            }
+            var sourceBefore = selectedSource;
+            try
+            {
+                SelectSource(ResourceCatalogSource.Online);
+                onlineGrid.ClearSelection();
+                onlineGrid.CurrentCell = onlineGrid.Rows[0].Cells[0];
+                onlineGrid.Rows[0].Selected = true;
+                onlineGrid.Rows[1].Selected = true;
+                PopulateOnlineVersions();
+                var networkBefore = networkCallCount;
+                var mutationsBefore = mutationCallCount;
+                UpdateControlState();
+                if (!onlineQueueButton.Enabled ||
+                    !onlineQueueButton.Visible)
+                {
+                    return false;
+                }
+                onlineQueueButton.PerformClick();
+                var duplicateAdded = QueueSelectedOnlineDownloads();
+                return duplicateAdded == 0 &&
+                    networkCallCount == networkBefore &&
+                    mutationCallCount == mutationsBefore;
+            }
+            finally
+            {
+                SelectSource(sourceBefore);
+            }
+        }
+
+        internal bool ExerciseOnlineDirectInstallForPreview()
+        {
+            if (!previewMode)
+            {
+                return false;
+            }
+            var resource = onlineResources.FirstOrDefault(item =>
+                IsKop(item.ResourceType));
+            if (resource == null)
+            {
+                return false;
+            }
+            var networkBefore = networkCallCount;
+            var mutationsBefore = mutationCallCount;
+            var completedBefore = previewOnlineDirectInstallCount;
+            BindByTokenAsync(ConfigurationResourceDragToken.FromSnapshot(
+                    interactionSnapshot,
+                    resource))
+                .GetAwaiter()
+                .GetResult();
+            return previewOnlineDirectInstallCount == completedBefore + 1 &&
+                networkCallCount == networkBefore &&
+                mutationCallCount == mutationsBefore;
+        }
+
+        internal bool LocalOnlyKopInstallableForProbe
+        {
+            get
+            {
+                return localResources.Any(item =>
+                        item.CanBindToConfiguration) &&
+                    localResources.Any(item =>
+                        !string.Equals(
+                            NormalizeCatalogType(item.ResourceType),
+                            "kop",
+                            StringComparison.OrdinalIgnoreCase)) &&
+                    localResources
+                        .Where(item => item.CanBindToConfiguration)
+                        .All(item => string.Equals(
+                            NormalizeCatalogType(item.ResourceType),
+                            "kop",
+                            StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        internal bool LocalFolderGuidanceForProbe
+        {
+            get
+            {
+                return localFolderButton != null &&
+                    localFolderButton.Image != null &&
+                    string.Equals(
+                        localFolderButton.AccessibleName,
+                        "打开所选资源所在文件夹",
+                        StringComparison.Ordinal) &&
+                    localResources.All(item =>
+                        localResourceLocations.ContainsKey(item.ResourceId) ||
+                        item.IsBoundToActiveConfiguration);
+            }
+        }
+
+        internal bool ExerciseLocalVersionSelectionForPreview()
+        {
+            if (!previewMode || !SelectLocalTypeForPreview("kop"))
+            {
+                return false;
+            }
+            var familyId = ResourceCatalogItem.BuildResourceId(
+                "kop",
+                "iiQKA.Vision",
+                string.Empty).Replace("resource-", "family-");
+            var row = localGrid.Rows.Cast<DataGridViewRow>()
+                .FirstOrDefault(candidate =>
+                {
+                    var resource = candidate.Tag as ResourceCatalogItem;
+                    return resource != null && string.Equals(
+                        resource.ResourceFamilyId,
+                        familyId,
+                        StringComparison.Ordinal);
+                });
+            if (row == null)
+            {
+                return false;
+            }
+            localGrid.ClearSelection();
+            row.Selected = true;
+            localGrid.CurrentCell = row.Cells[0];
+            PopulateLocalVersions();
+            var olderIndex = localVersionBox.Items.IndexOf("2.0.0");
+            if (olderIndex < 0 || localVersionBox.Items.Count != 2)
+            {
+                return false;
+            }
+            localVersionBox.SelectedIndex = olderIndex;
+            ApplySelectedLocalVersionToRow();
+            var selected = SelectedGridResource(localGrid);
+            return selected != null &&
+                string.Equals(selected.Version, "2.0.0",
+                    StringComparison.OrdinalIgnoreCase) &&
+                selected.CanBindToConfiguration &&
+                string.Equals(
+                    Convert.ToString(row.Cells["Version"].Value),
+                    "2.0.0",
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal bool LocalNonKopRejectedForPreview()
+        {
+            var resource = localResources.FirstOrDefault(item =>
+                !string.Equals(
+                    NormalizeCatalogType(item.ResourceType),
+                    "kop",
+                    StringComparison.OrdinalIgnoreCase));
+            if (!previewMode || resource == null)
+            {
+                return false;
+            }
+            var decision = ConfigurationWorkbenchPolicy.EvaluateAdd(
+                interactionSnapshot,
+                ConfigurationResourceDragToken.FromSnapshot(
+                    interactionSnapshot,
+                    resource));
+            return !decision.Allowed &&
+                string.Equals(
+                    decision.Code,
+                    ConfigurationWorkbenchDecisionCodes.LocalViewOnly,
+                    StringComparison.Ordinal);
+        }
+
+        private bool SelectLocalTypeForPreview(string type)
+        {
+            var normalized = NormalizeCatalogType(type);
+            for (var index = 0;
+                index < localTypeFilterBox.Items.Count;
+                index++)
+            {
+                var option = localTypeFilterBox.Items[index]
+                    as CatalogTypeOption;
+                if (option != null && string.Equals(
+                        NormalizeCatalogType(option.Value),
+                        normalized,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    localTypeFilterBox.SelectedIndex = index;
+                    PopulateLocalGrid();
+                    return localGrid.Rows.Cast<DataGridViewRow>()
+                        .All(row =>
+                        {
+                            var item = row.Tag as ResourceCatalogItem;
+                            return item != null && string.Equals(
+                                NormalizeCatalogType(item.ResourceType),
+                                normalized,
+                                StringComparison.OrdinalIgnoreCase);
+                        });
+                }
+            }
+            return false;
+        }
+
+        internal bool OnlineNonKopFilesRemainNonKopForProbe
+        {
+            get
+            {
+                return onlineItems
+                    .Where(item => !IsKop(item.Type))
+                    .SelectMany(item =>
+                        (item.Versions ?? new string[0])
+                            .Select(version => new
+                            {
+                                Item = item,
+                                Version = version,
+                            }))
+                    .All(pair => !string.Equals(
+                        Path.GetExtension(
+                            OnlineFileName(pair.Item, pair.Version)),
+                        ".kop",
+                        StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        internal bool ExerciseOnlineTypeDownloadForPreview(
+            string type,
+            bool expectKopImport)
+        {
+            if (!previewMode || !SelectOnlineTypeForPreview(type) ||
+                onlineGrid.Rows.Count == 0)
+            {
+                return false;
+            }
+            onlineGrid.ClearSelection();
+            onlineGrid.Rows[0].Selected = true;
+            onlineGrid.CurrentCell = onlineGrid.Rows[0].Cells[0];
+            PopulateOnlineVersions();
+            if (onlineVersionBox.Items.Count == 0)
+            {
+                return false;
+            }
+            onlineVersionBox.SelectedIndex = 0;
+            DownloadSelectedOnlineAsync().GetAwaiter().GetResult();
+            var downloadedKop = lastDownloadedItem != null &&
+                IsKop(lastDownloadedItem.Type) &&
+                string.Equals(
+                    Path.GetExtension(lastDownloadedItem.TargetFilePath),
+                    ".kop",
+                    StringComparison.OrdinalIgnoreCase);
+            return lastDownloadedItem != null &&
+                lastDownloadedItem.Success &&
+                downloadedKop == expectKopImport &&
+                importDownloadedButton.Enabled == expectKopImport;
+        }
+
+        private bool SelectOnlineTypeForPreview(string type)
+        {
+            var normalized = NormalizeCatalogType(type);
+            for (var index = 0;
+                index < onlineTypeFilterBox.Items.Count;
+                index++)
+            {
+                var option = onlineTypeFilterBox.Items[index]
+                    as CatalogTypeOption;
+                if (option != null && string.Equals(
+                        NormalizeCatalogType(option.Value),
+                        normalized,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    onlineTypeFilterBox.SelectedIndex = index;
+                    PopulateOnlineGrid();
+                    return onlineGrid.Rows.Cast<DataGridViewRow>()
+                        .All(row =>
+                        {
+                            var item = row.Tag as CockpitCatalogItem;
+                            return item != null && string.Equals(
+                                NormalizeCatalogType(item.Type),
+                                normalized,
+                                StringComparison.OrdinalIgnoreCase);
+                        });
+                }
+            }
+            return false;
+        }
+
         private DragDropEffects EvaluateTrashFormatForProbe(
             ResourceCatalogItem resource,
             string format,
@@ -651,6 +1387,22 @@ namespace IiqWorksToolbox
             string resourceId)
         {
             var resource = interactionSnapshot.Resources.FirstOrDefault(item =>
+                string.Equals(
+                    item.ResourceId,
+                    resourceId,
+                    StringComparison.Ordinal));
+            return resource == null
+                ? null
+                : ConfigurationResourceDragToken.FromSnapshot(
+                    interactionSnapshot,
+                    resource);
+        }
+
+        internal ConfigurationResourceDragToken CreateOnlineDragTokenForPreview(
+            string resourceId)
+        {
+            var resource = interactionSnapshot.Resources.FirstOrDefault(item =>
+                item.Source == ResourceCatalogSource.Online &&
                 string.Equals(
                     item.ResourceId,
                     resourceId,
@@ -730,6 +1482,7 @@ namespace IiqWorksToolbox
                 CancelOnlineDownload();
                 installProgressTimer.Stop();
                 installProgressTimer.Dispose();
+                workbenchToolTip.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -763,7 +1516,7 @@ namespace IiqWorksToolbox
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
@@ -771,7 +1524,7 @@ namespace IiqWorksToolbox
 
             var heading = NewHeading(
                 "我的配置",
-                "配置始终可见；从右侧本地仓库拖入精确版本。",
+                string.Empty,
                 out summary);
             layout.Controls.Add(heading, 0, 0);
 
@@ -785,9 +1538,9 @@ namespace IiqWorksToolbox
             selectorRow.ColumnStyles.Add(
                 new ColumnStyle(SizeType.Percent, 100F));
             selectorRow.ColumnStyles.Add(
-                new ColumnStyle(SizeType.Absolute, 94F));
+                new ColumnStyle(SizeType.Absolute, 80F));
             selectorRow.ColumnStyles.Add(
-                new ColumnStyle(SizeType.Absolute, 102F));
+                new ColumnStyle(SizeType.Absolute, 40F));
             layout.Controls.Add(selectorRow, 0, 1);
 
             profileSelector = NewComboBox();
@@ -800,15 +1553,20 @@ namespace IiqWorksToolbox
             activeMarker.Margin = new Padding(0, 10, 8, 10);
             selectorRow.Controls.Add(activeMarker, 1, 0);
 
-            switchButton = NewButton("设为当前", false);
+            switchButton = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                switchButton,
+                ToolboxIconKind.Activate,
+                "设为当前配置");
             switchButton.Dock = DockStyle.Fill;
             switchButton.Margin = new Padding(0, 10, 0, 10);
+            workbenchToolTip.SetToolTip(switchButton, "设为当前配置");
             selectorRow.Controls.Add(switchButton, 2, 0);
 
             var crud = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 4,
+                ColumnCount = 5,
                 RowCount = 1,
                 BackColor = Color.Transparent,
                 Margin = new Padding(0),
@@ -816,14 +1574,35 @@ namespace IiqWorksToolbox
             for (var index = 0; index < 4; index++)
             {
                 crud.ColumnStyles.Add(
-                    new ColumnStyle(SizeType.Percent, 25F));
+                    new ColumnStyle(SizeType.Absolute, 42F));
             }
+            crud.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             crud.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             layout.Controls.Add(crud, 0, 2);
-            createButton = NewButton("新建", false);
-            cloneButton = NewButton("复制", false);
-            renameButton = NewButton("重命名", false);
-            deleteButton = NewButton("删除", false);
+            createButton = NewButton(string.Empty, false);
+            cloneButton = NewButton(string.Empty, false);
+            renameButton = NewButton(string.Empty, false);
+            deleteButton = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                createButton,
+                ToolboxIconKind.Add,
+                "新建配置");
+            ToolboxTheme.ApplyCompactIconButton(
+                cloneButton,
+                ToolboxIconKind.Copy,
+                "复制配置");
+            ToolboxTheme.ApplyCompactIconButton(
+                renameButton,
+                ToolboxIconKind.Edit,
+                "重命名配置");
+            ToolboxTheme.ApplyCompactIconButton(
+                deleteButton,
+                ToolboxIconKind.Trash,
+                "删除配置");
+            workbenchToolTip.SetToolTip(createButton, "新建配置");
+            workbenchToolTip.SetToolTip(cloneButton, "复制配置");
+            workbenchToolTip.SetToolTip(renameButton, "重命名配置");
+            workbenchToolTip.SetToolTip(deleteButton, "删除配置");
             var crudButtons = new[]
             {
                 createButton,
@@ -835,25 +1614,56 @@ namespace IiqWorksToolbox
             {
                 crudButtons[index].Dock = DockStyle.Fill;
                 crudButtons[index].Margin = new Padding(
-                    index == 0 ? 0 : 3,
+                    index == 0 ? 0 : 2,
                     3,
-                    index == crudButtons.Length - 1 ? 0 : 3,
+                    2,
                     3);
                 crud.Controls.Add(crudButtons[index], index, 0);
             }
 
             addZone = NewDropZone(
-                "将“本地资源”拖到此处或下方列表以加入配置",
+                string.Empty,
                 ToolboxTheme.Border,
                 out addLabel);
+            addZone.AccessibleName = "添加软件包拖放区";
+            addLabel.AccessibleName = "将本地软件包拖入配置";
+            var addZoneControl = addZone;
+            var addLabelControl = addLabel;
+            addLabelControl.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                ToolboxTheme.PaintLineIcon(
+                    e.Graphics,
+                    ToolboxTheme.CenterSquare(
+                        addLabelControl.ClientRectangle,
+                        24),
+                    ToolboxIconKind.Import,
+                    DropHintColor(addZoneControl));
+            };
+            SetDropHint(
+                addZone,
+                addLabel,
+                "从右侧本地仓库拖入软件包");
             addZone.Margin = new Padding(0, 4, 0, 6);
             layout.Controls.Add(addZone, 0, 3);
 
             packages = NewGrid();
             packages.Margin = new Padding(0);
-            packages.Columns.Add(NewTextColumn("Name", "软件包", 170));
-            packages.Columns.Add(NewTextColumn("Version", "精确版本", 100));
-            packages.Columns.Add(NewFillColumn("State", "状态"));
+            var packageNameColumn = NewFillColumn("Name", "软件包");
+            var packageVersionColumn = NewTextColumn(
+                "Version",
+                "精确版本",
+                96);
+            var packageStateColumn = NewTextColumn(
+                "State",
+                "状态",
+                64);
+            packageVersionColumn.DefaultCellStyle.Padding =
+                new Padding(2, 0, 2, 0);
+            packageStateColumn.DefaultCellStyle.Padding =
+                new Padding(2, 0, 2, 0);
+            packages.Columns.Add(packageNameColumn);
+            packages.Columns.Add(packageVersionColumn);
+            packages.Columns.Add(packageStateColumn);
             layout.Controls.Add(packages, 0, 4);
 
             progressHost = new Panel
@@ -861,6 +1671,7 @@ namespace IiqWorksToolbox
                 Dock = DockStyle.Fill,
                 BackColor = Color.Transparent,
                 Margin = new Padding(0, 7, 0, 3),
+                Visible = false,
             };
             progressText = new Label
             {
@@ -901,30 +1712,13 @@ namespace IiqWorksToolbox
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 5,
+                RowCount = 1,
                 BackColor = Color.Transparent,
-                Padding = new Padding(8, 14, 8, 14),
+                Padding = new Padding(8),
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 178F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 78F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.Controls.Add(layout);
-
-            var heading = new Label
-            {
-                Dock = DockStyle.Fill,
-                Text = "移除",
-                TextAlign = ContentAlignment.TopCenter,
-                ForeColor = ToolboxTheme.Text,
-                Font = new Font(
-                    "Microsoft YaHei UI",
-                    10F,
-                    FontStyle.Bold),
-            };
-            layout.Controls.Add(heading, 0, 0);
 
             var zone = new Panel
             {
@@ -933,76 +1727,49 @@ namespace IiqWorksToolbox
                 BackColor = ToolboxTheme.Surface,
                 Margin = new Padding(0),
                 AccessibleName = "垃圾桶移除配置软件包",
+                AccessibleDescription =
+                    "拖入配置中的软件包以解除绑定，本地仓库文件保留。",
                 Cursor = Cursors.Hand,
+                BorderStyle = BorderStyle.FixedSingle,
             };
-            zone.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                var iconBounds = new Rectangle(
-                    Math.Max(0, (zone.ClientSize.Width - 48) / 2),
-                    18,
-                    Math.Min(48, zone.ClientSize.Width),
-                    48);
-                ToolboxTheme.PaintTrashIcon(
-                    e.Graphics,
-                    iconBounds,
-                    zone.Enabled
-                        ? ToolboxTheme.Accent
-                        : ToolboxTheme.Muted);
-                using (var pen = new Pen(Color.FromArgb(108, 59, 43)))
-                {
-                    e.Graphics.DrawRectangle(
-                        pen,
-                        0,
-                        0,
-                        Math.Max(0, zone.ClientSize.Width - 1),
-                        Math.Max(0, zone.ClientSize.Height - 1));
-                }
-            };
-            layout.Controls.Add(zone, 0, 2);
+            layout.Controls.Add(zone, 0, 0);
 
             var label = new Label
             {
-                Dock = DockStyle.Bottom,
-                Height = 96,
-                Text = "拖到此处\n\n解除绑定\n仓库保留",
+                Dock = DockStyle.Fill,
+                Text = string.Empty,
                 TextAlign = ContentAlignment.MiddleCenter,
-                ForeColor = ToolboxTheme.Muted,
                 BackColor = Color.Transparent,
-                Font = new Font(
-                    "Microsoft YaHei UI",
-                    8.2F,
-                    FontStyle.Bold),
                 AllowDrop = true,
-                AccessibleName = "垃圾桶说明",
+                AccessibleName = "拖入此处移除软件包",
+                AccessibleRole = AccessibleRole.PushButton,
             };
             zone.Controls.Add(label);
 
-            var button = NewButton("移除所选", false);
-            button.Dock = DockStyle.Fill;
-            button.Margin = new Padding(0, 6, 0, 26);
-            button.AccessibleName = "移除所选软件包";
-            layout.Controls.Add(button, 0, 4);
+            label.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                ToolboxTheme.PaintLineIcon(
+                    e.Graphics,
+                    ToolboxTheme.CenterSquare(label.ClientRectangle, 30),
+                    ToolboxIconKind.Trash,
+                    DropHintColor(zone));
+            };
 
-            var toolTip = new ToolTip();
-            toolTip.SetToolTip(
+            var button = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                button,
+                ToolboxIconKind.Trash,
+                "移除所选软件包");
+            button.Visible = false;
+            button.AccessibleName = "移除所选软件包";
+
+            SetDropHint(
                 zone,
-                "拖入或点击移除所选绑定；本地仓库文件不会删除。即将执行前仍会确认。");
-            toolTip.SetToolTip(label, toolTip.GetToolTip(zone));
-            toolTip.SetToolTip(button, toolTip.GetToolTip(zone));
-            zone.Click += delegate
-            {
-                if (button.Enabled)
-                {
-                    button.PerformClick();
-                }
-            };
-            label.Click += delegate
-            {
-                if (button.Enabled)
-                {
-                    button.PerformClick();
-                }
-            };
+                label,
+                "拖入或点击垃圾桶移除绑定；仓库文件保留");
+            workbenchToolTip.SetToolTip(
+                button,
+                "移除所选绑定；仓库文件保留");
             removeZone = zone;
             removeLabel = label;
             removeButton = button;
@@ -1017,16 +1784,23 @@ namespace IiqWorksToolbox
             out TextBox localSearch,
             out Label localStatus,
             out Button localRefresh,
+            out DarkComboBox localTypeFilter,
             out DataGridView localPackages,
+            out Label localDetails,
+            out ComboBox localVersion,
+            out Button localFolder,
             out Button addLocal,
             out Label onlineStatus,
             out Button onlineLogin,
             out Button onlineRefresh,
             out Button fullOnline,
             out TextBox onlineSearch,
+            out DarkComboBox onlineTypeFilter,
             out DataGridView onlinePackages,
+            out Label onlineDetails,
             out ComboBox onlineVersion,
             out Button downloadOnline,
+            out Button enqueueOnline,
             out Button importDownloaded)
         {
             var root = NewCard();
@@ -1040,41 +1814,68 @@ namespace IiqWorksToolbox
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.Controls.Add(layout);
 
             Label headingSummary;
             var title = NewHeading(
                 "资源仓库",
-                "来源切换不会改变当前配置。",
+                string.Empty,
                 out headingSummary);
             layout.Controls.Add(title, 0, 0);
 
             var sourceSwitch = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 2,
+                ColumnCount = 4,
                 RowCount = 1,
-                BackColor = ToolboxTheme.Surface,
+                BackColor = Color.Transparent,
                 Margin = new Padding(0, 3, 0, 5),
-                Padding = new Padding(2),
+                Padding = Padding.Empty,
+                GrowStyle = TableLayoutPanelGrowStyle.FixedSize,
             };
             sourceSwitch.ColumnStyles.Add(
-                new ColumnStyle(SizeType.Percent, 50F));
+                new ColumnStyle(SizeType.Absolute, 108F));
             sourceSwitch.ColumnStyles.Add(
-                new ColumnStyle(SizeType.Percent, 50F));
+                new ColumnStyle(SizeType.Absolute, 8F));
+            sourceSwitch.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Absolute, 108F));
+            sourceSwitch.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 100F));
             sourceSwitch.RowStyles.Add(
                 new RowStyle(SizeType.Percent, 100F));
             layout.Controls.Add(sourceSwitch, 0, 1);
-            localSource = NewButton("本地", true);
+            localSource = NewButton(string.Empty, false);
+            ToolboxTheme.ApplySegmentedSourceButton(
+                localSource,
+                ToolboxIconKind.LocalRepository,
+                "本地",
+                "本地仓库");
             localSource.Dock = DockStyle.Fill;
-            localSource.Margin = new Padding(0, 0, 2, 0);
+            localSource.Margin = Padding.Empty;
             sourceSwitch.Controls.Add(localSource, 0, 0);
-            onlineSource = NewButton("在线", false);
+            onlineSource = NewButton(string.Empty, false);
+            ToolboxTheme.ApplySegmentedSourceButton(
+                onlineSource,
+                ToolboxIconKind.OnlineRepository,
+                "在线",
+                "在线仓库");
             onlineSource.Dock = DockStyle.Fill;
-            onlineSource.Margin = new Padding(2, 0, 0, 0);
-            sourceSwitch.Controls.Add(onlineSource, 1, 0);
+            onlineSource.Margin = Padding.Empty;
+            sourceSwitch.Controls.Add(onlineSource, 2, 0);
+            workbenchToolTip.SetToolTip(localSource, "显示本地仓库");
+            workbenchToolTip.SetToolTip(onlineSource, "显示在线仓库");
+            sourceSwitch.Resize += delegate
+            {
+                var rowHeight = ScaleLogical(sourceSwitch, 44);
+                if (Math.Abs(layout.RowStyles[1].Height - rowHeight) > 0.5F)
+                {
+                    layout.RowStyles[1].Height = rowHeight;
+                }
+                LayoutSegmentedSourceSwitch(sourceSwitch);
+            };
+            LayoutSegmentedSourceSwitch(sourceSwitch);
 
             var contentHost = new Panel
             {
@@ -1088,7 +1889,11 @@ namespace IiqWorksToolbox
                 out localSearch,
                 out localStatus,
                 out localRefresh,
+                out localTypeFilter,
                 out localPackages,
+                out localDetails,
+                out localVersion,
+                out localFolder,
                 out addLocal);
             onlineContent = BuildOnlineRepositoryPage(
                 out onlineStatus,
@@ -1096,9 +1901,12 @@ namespace IiqWorksToolbox
                 out onlineRefresh,
                 out fullOnline,
                 out onlineSearch,
+                out onlineTypeFilter,
                 out onlinePackages,
+                out onlineDetails,
                 out onlineVersion,
                 out downloadOnline,
+                out enqueueOnline,
                 out importDownloaded);
             contentHost.Controls.Add(localContent);
             contentHost.Controls.Add(onlineContent);
@@ -1109,7 +1917,11 @@ namespace IiqWorksToolbox
             out TextBox search,
             out Label state,
             out Button refresh,
+            out DarkComboBox typeFilter,
             out DataGridView grid,
+            out Label description,
+            out ComboBox version,
+            out Button folder,
             out Button add)
         {
             var page = new Panel
@@ -1121,14 +1933,15 @@ namespace IiqWorksToolbox
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 4,
+                RowCount = 5,
                 BackColor = Color.Transparent,
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
             page.Controls.Add(layout);
 
             state = NewLabel(
@@ -1138,37 +1951,112 @@ namespace IiqWorksToolbox
                 ToolboxTheme.Muted);
             state.Dock = DockStyle.Fill;
             state.TextAlign = ContentAlignment.MiddleLeft;
+            state.Visible = false;
             layout.Controls.Add(state, 0, 0);
 
             var tools = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 2,
+                ColumnCount = 3,
                 BackColor = Color.Transparent,
             };
-            tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            tools.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116F));
+            tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56F));
+            tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44F));
+            tools.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
             layout.Controls.Add(tools, 0, 1);
-            search = NewTextBox("搜索名称或版本");
+            search = NewTextBox("搜索本地资源");
             search.Dock = DockStyle.Fill;
-            search.Margin = new Padding(0, 4, 8, 6);
+            search.Margin = new Padding(0, 4, 6, 6);
             tools.Controls.Add(search, 0, 0);
-            refresh = NewButton("更新本地资源", false);
+
+            typeFilter = new DarkComboBox(
+                ToolboxTheme.Surface,
+                ToolboxTheme.Selection,
+                ToolboxTheme.Text,
+                ToolboxTheme.Muted)
+            {
+                Dock = DockStyle.Fill,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    8.2F,
+                    FontStyle.Regular),
+                Margin = new Padding(0, 4, 6, 6),
+                DropDownWidth = 250,
+            };
+            tools.Controls.Add(typeFilter, 1, 0);
+
+            refresh = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                refresh,
+                ToolboxIconKind.Refresh,
+                "更新本地资源");
             refresh.Dock = DockStyle.Fill;
             refresh.Margin = new Padding(0, 4, 0, 6);
-            tools.Controls.Add(refresh, 1, 0);
+            workbenchToolTip.SetToolTip(refresh, "更新本地资源");
+            tools.Controls.Add(refresh, 2, 0);
 
             grid = NewGrid();
-            grid.Columns.Add(NewTextColumn("Name", "资源", 150));
-            grid.Columns.Add(NewTextColumn("Version", "版本", 84));
-            grid.Columns.Add(NewTextColumn("State", "状态", 94));
-            grid.Columns.Add(NewFillColumn("Compatibility", "兼容性"));
+            grid.Columns.Add(NewFillColumn("Name", "本地资源"));
+            grid.Columns.Add(NewTextColumn("Version", "版本", 82));
+            grid.Columns.Add(NewTextColumn("Type", "类型", 92));
+            grid.Columns.Add(NewTextColumn("State", "状态", 96));
             layout.Controls.Add(grid, 0, 2);
 
-            add = NewButton("添加所选精确版本到配置", true);
+            description = NewResourceDescriptionLabel();
+            layout.Controls.Add(description, 0, 3);
+
+            var bottom = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 4,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 6, 0, 0),
+            };
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            layout.Controls.Add(bottom, 0, 4);
+
+            var versionCaption = NewLabel(
+                "版本 / Version",
+                8.1F,
+                FontStyle.Bold,
+                ToolboxTheme.Muted);
+            versionCaption.Dock = DockStyle.Fill;
+            versionCaption.TextAlign = ContentAlignment.MiddleLeft;
+            versionCaption.Margin = new Padding(0, 4, 8, 4);
+            bottom.Controls.Add(versionCaption, 0, 0);
+
+            version = NewComboBox();
+            version.Dock = DockStyle.Fill;
+            version.Margin = new Padding(0, 4, 8, 4);
+            version.AccessibleName = "本地资源精确版本 / Local exact version";
+            bottom.Controls.Add(version, 1, 0);
+
+            folder = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                folder,
+                ToolboxIconKind.Folder,
+                "打开所选资源所在文件夹");
+            folder.Dock = DockStyle.Fill;
+            folder.Margin = new Padding(0, 4, 4, 4);
+            workbenchToolTip.SetToolTip(
+                folder,
+                "打开所选资源所在文件夹");
+            bottom.Controls.Add(folder, 2, 0);
+
+            add = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                add,
+                ToolboxIconKind.Import,
+                "安装所选 KOP 精确版本到配置");
             add.Dock = DockStyle.Fill;
-            add.Margin = new Padding(0, 8, 0, 0);
-            layout.Controls.Add(add, 0, 3);
+            add.Margin = new Padding(0, 4, 0, 4);
+            workbenchToolTip.SetToolTip(
+                add,
+                "安装所选 KOP 精确版本到配置");
+            bottom.Controls.Add(add, 3, 0);
             return page;
         }
 
@@ -1178,9 +2066,12 @@ namespace IiqWorksToolbox
             out Button refresh,
             out Button fullOnline,
             out TextBox search,
+            out DarkComboBox typeFilter,
             out DataGridView grid,
+            out Label description,
             out ComboBox version,
             out Button download,
+            out Button enqueue,
             out Button importDownloaded)
         {
             var page = new Panel
@@ -1193,14 +2084,15 @@ namespace IiqWorksToolbox
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 5,
+                RowCount = 6,
                 BackColor = Color.Transparent,
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
             page.Controls.Add(layout);
 
@@ -1211,65 +2103,153 @@ namespace IiqWorksToolbox
                 ToolboxTheme.Muted);
             state.Dock = DockStyle.Fill;
             state.TextAlign = ContentAlignment.MiddleLeft;
+            state.Visible = false;
             layout.Controls.Add(state, 0, 0);
 
             var actions = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 3,
+                ColumnCount = 4,
                 BackColor = Color.Transparent,
             };
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104F));
-            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124F));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
             layout.Controls.Add(actions, 0, 1);
-            login = NewButton("登录 Cockpit", false);
+            login = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                login,
+                ToolboxIconKind.Login,
+                "登录 Cockpit");
             login.Dock = DockStyle.Fill;
-            login.Margin = new Padding(0, 4, 8, 6);
-            actions.Controls.Add(login, 0, 0);
-            refresh = NewButton("刷新目录", false);
+            login.Margin = new Padding(0, 4, 4, 6);
+            workbenchToolTip.SetToolTip(login, "登录 Cockpit");
+            actions.Controls.Add(login, 1, 0);
+            refresh = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                refresh,
+                ToolboxIconKind.Refresh,
+                "刷新在线目录");
             refresh.Dock = DockStyle.Fill;
-            refresh.Margin = new Padding(0, 4, 8, 6);
-            actions.Controls.Add(refresh, 1, 0);
-            fullOnline = NewButton("完整在线仓库", false);
+            refresh.Margin = new Padding(0, 4, 4, 6);
+            workbenchToolTip.SetToolTip(refresh, "刷新在线目录");
+            actions.Controls.Add(refresh, 2, 0);
+            fullOnline = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                fullOnline,
+                ToolboxIconKind.Queue,
+                "批量下载");
             fullOnline.Dock = DockStyle.Fill;
             fullOnline.Margin = new Padding(0, 4, 0, 6);
-            actions.Controls.Add(fullOnline, 2, 0);
+            workbenchToolTip.SetToolTip(fullOnline, "批量下载");
+            actions.Controls.Add(fullOnline, 3, 0);
+
+            var filters = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty,
+            };
+            filters.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 56F));
+            filters.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 44F));
+            layout.Controls.Add(filters, 0, 2);
 
             search = NewTextBox("搜索在线目录");
             search.Dock = DockStyle.Fill;
-            search.Margin = new Padding(0, 4, 0, 6);
-            layout.Controls.Add(search, 0, 2);
+            search.Margin = new Padding(0, 4, 6, 6);
+            filters.Controls.Add(search, 0, 0);
+            typeFilter = new DarkComboBox(
+                ToolboxTheme.Surface,
+                ToolboxTheme.Selection,
+                ToolboxTheme.Text,
+                ToolboxTheme.Muted)
+            {
+                Dock = DockStyle.Fill,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    8.2F,
+                    FontStyle.Regular),
+                Margin = new Padding(0, 4, 0, 6),
+                DropDownWidth = 250,
+            };
+            filters.Controls.Add(typeFilter, 1, 0);
 
             grid = NewGrid();
             grid.Columns.Add(NewFillColumn("Name", "在线资源"));
-            grid.Columns.Add(NewTextColumn("Latest", "最新版本", 100));
-            grid.Columns.Add(NewTextColumn("Type", "类型", 82));
+            grid.Columns.Add(NewTextColumn("Latest", "所选版本", 100));
+            grid.Columns.Add(NewTextColumn("Type", "类型", 184));
+            grid.MultiSelect = true;
             layout.Controls.Add(grid, 0, 3);
+
+            description = NewResourceDescriptionLabel();
+            layout.Controls.Add(description, 0, 4);
 
             var bottom = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 3,
+                ColumnCount = 5,
                 BackColor = Color.Transparent,
                 Margin = new Padding(0, 6, 0, 0),
             };
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140F));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116F));
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 136F));
-            layout.Controls.Add(bottom, 0, 4);
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            layout.Controls.Add(bottom, 0, 5);
+            var versionCaption = NewLabel(
+                "版本 / Version",
+                8.1F,
+                FontStyle.Bold,
+                ToolboxTheme.Muted);
+            versionCaption.Dock = DockStyle.Fill;
+            versionCaption.TextAlign = ContentAlignment.MiddleLeft;
+            versionCaption.Margin = new Padding(0, 4, 8, 4);
+            bottom.Controls.Add(versionCaption, 0, 0);
             version = NewComboBox();
             version.Dock = DockStyle.Fill;
             version.Margin = new Padding(0, 4, 8, 4);
-            bottom.Controls.Add(version, 0, 0);
-            download = NewButton("下载精确版本", true);
+            version.AccessibleName = "在线资源精确版本 / Online exact version";
+            bottom.Controls.Add(version, 1, 0);
+            download = NewButton(string.Empty, true);
+            ToolboxTheme.ApplyCompactIconButton(
+                download,
+                ToolboxIconKind.Download,
+                "下载所选精确版本（支持多选）",
+                true);
             download.Dock = DockStyle.Fill;
-            download.Margin = new Padding(0, 4, 8, 4);
-            bottom.Controls.Add(download, 1, 0);
-            importDownloaded = NewButton("加入本地仓库", false);
+            download.Margin = new Padding(0, 4, 4, 4);
+            workbenchToolTip.SetToolTip(
+                download,
+                "下载所选精确版本（Ctrl/Shift 多选）");
+            bottom.Controls.Add(download, 2, 0);
+            enqueue = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                enqueue,
+                ToolboxIconKind.Queue,
+                "添加到下载队列");
+            enqueue.Dock = DockStyle.Fill;
+            enqueue.Margin = new Padding(0, 4, 4, 4);
+            workbenchToolTip.SetToolTip(
+                enqueue,
+                "添加到下载队列（Ctrl/Shift 多选）");
+            bottom.Controls.Add(enqueue, 3, 0);
+            importDownloaded = NewButton(string.Empty, false);
+            ToolboxTheme.ApplyCompactIconButton(
+                importDownloaded,
+                ToolboxIconKind.Import,
+                "加入本地仓库");
             importDownloaded.Dock = DockStyle.Fill;
             importDownloaded.Margin = new Padding(0, 4, 0, 4);
-            bottom.Controls.Add(importDownloaded, 2, 0);
+            workbenchToolTip.SetToolTip(
+                importDownloaded,
+                "将已下载 KOP 加入本地仓库");
+            bottom.Controls.Add(importDownloaded, 4, 0);
             return page;
         }
 
@@ -1314,8 +2294,32 @@ namespace IiqWorksToolbox
                 SelectSource(ResourceCatalogSource.Online);
             };
             localSearchBox.TextChanged += delegate { PopulateLocalGrid(); };
+            localTypeFilterBox.SelectedIndexChanged += delegate
+            {
+                if (!suppressLocalEvents)
+                {
+                    PopulateLocalGrid();
+                }
+            };
+            localVersionBox.SelectedIndexChanged += delegate
+            {
+                if (!suppressLocalEvents)
+                {
+                    StoreSelectedLocalVersion();
+                    ApplySelectedLocalVersionToRow();
+                    UpdateControlState();
+                }
+            };
             onlineSearchBox.TextChanged += delegate { PopulateOnlineGrid(); };
+            onlineTypeFilterBox.SelectedIndexChanged += delegate
+            {
+                if (!suppressOnlineEvents)
+                {
+                    PopulateOnlineGrid();
+                }
+            };
             localRefreshButton.Click += delegate { RequestLocalRepositoryRefresh(); };
+            localFolderButton.Click += delegate { OpenSelectedLocalLocation(); };
             addLocalButton.Click += async delegate
             {
                 await BindSelectedLocalAsync();
@@ -1324,8 +2328,29 @@ namespace IiqWorksToolbox
             {
                 await RemoveSelectedPackageAsync();
             };
+            removeDropZone.Click += async delegate
+            {
+                if (removePackageButton.Enabled)
+                {
+                    await RemoveSelectedPackageAsync();
+                }
+            };
+            removeDropLabel.Click += async delegate
+            {
+                if (removePackageButton.Enabled)
+                {
+                    await RemoveSelectedPackageAsync();
+                }
+            };
 
-            localGrid.SelectionChanged += delegate { UpdateControlState(); };
+            localGrid.SelectionChanged += delegate
+            {
+                if (!suppressLocalEvents)
+                {
+                    PopulateLocalVersions();
+                    UpdateControlState();
+                }
+            };
             packageGrid.SelectionChanged += delegate { UpdateControlState(); };
             onlineGrid.SelectionChanged += delegate
             {
@@ -1341,7 +2366,9 @@ namespace IiqWorksToolbox
                 if (!suppressOnlineEvents)
                 {
                     StoreSelectedOnlineVersion();
+                    ApplySelectedOnlineVersionToRow();
                     RebuildResourceSnapshot();
+                    UpdateOnlineDetails();
                     UpdateControlState();
                 }
             };
@@ -1356,6 +2383,10 @@ namespace IiqWorksToolbox
             onlineDownloadButton.Click += async delegate
             {
                 await DownloadSelectedOnlineAsync();
+            };
+            onlineQueueButton.Click += delegate
+            {
+                QueueSelectedOnlineDownloads();
             };
             importDownloadedButton.Click += async delegate
             {
@@ -1379,6 +2410,9 @@ namespace IiqWorksToolbox
             localGrid.MouseDown += ArmLocalDrag;
             localGrid.MouseMove += ContinueArmedDrag;
             localGrid.MouseUp += CancelArmedDrag;
+            onlineGrid.MouseDown += ArmOnlineDrag;
+            onlineGrid.MouseMove += ContinueArmedDrag;
+            onlineGrid.MouseUp += CancelArmedDrag;
             packageGrid.MouseDown += ArmBoundPackageDrag;
             packageGrid.MouseMove += ContinueArmedDrag;
             packageGrid.MouseUp += CancelArmedDrag;
@@ -1387,6 +2421,7 @@ namespace IiqWorksToolbox
             WireAddDropTarget(packageGrid);
             WireRemoveDropTarget(removeDropZone);
             WireRemoveDropTarget(removeDropLabel);
+            WireRemoveDropTarget(removePackageButton);
         }
 
         private void WireAddDropTarget(Control target)
@@ -1432,18 +2467,47 @@ namespace IiqWorksToolbox
             if (draggedResource != null &&
                 draggedResource.Source == ResourceCatalogSource.Online)
             {
+                if (!IsKop(draggedResource.ResourceType))
+                {
+                    e.Effect = DragDropEffects.None;
+                    addDropZone.BackColor = Color.FromArgb(68, 47, 34);
+                    SetDropHint(
+                        addDropZone,
+                        addDropLabel,
+                        "只有在线 KOP 可直接拖入配置");
+                    return;
+                }
+                if (!previewMode && !onlineLoggedIn)
+                {
+                    e.Effect = DragDropEffects.None;
+                    addDropZone.BackColor = Color.FromArgb(84, 67, 33);
+                    SetDropHint(
+                        addDropZone,
+                        addDropLabel,
+                        "请先登录 Cockpit，再直接拖入安装");
+                    return;
+                }
+            }
+            if (draggedResource != null &&
+                draggedResource.Source == ResourceCatalogSource.Local &&
+                !draggedResource.CanBindToConfiguration)
+            {
                 e.Effect = DragDropEffects.None;
                 addDropZone.BackColor = Color.FromArgb(68, 47, 34);
-                addDropLabel.Text =
-                    "在线资源不能直接绑定：请先下载并加入本地仓库。";
+                SetDropHint(
+                    addDropZone,
+                    addDropLabel,
+                    "仅可拖入可安装仓库中的 KOP");
                 return;
             }
             if (draggedResource != null && CanPromptProfileActivation())
             {
                 e.Effect = DragDropEffects.Copy;
                 addDropZone.BackColor = Color.FromArgb(84, 67, 33);
-                addDropLabel.Text =
-                    "松开后先将所选配置设为当前；本次不会立即添加。";
+                SetDropHint(
+                    addDropZone,
+                    addDropLabel,
+                    "松开后先将配置设为当前");
                 return;
             }
             var decision = ConfigurationWorkbenchPolicy.EvaluateAdd(
@@ -1453,8 +2517,10 @@ namespace IiqWorksToolbox
             {
                 e.Effect = DragDropEffects.None;
                 addDropZone.BackColor = Color.FromArgb(68, 47, 34);
-                addDropLabel.Text =
-                    "在线资源不能直接绑定：请先下载并加入本地仓库。";
+                SetDropHint(
+                    addDropZone,
+                    addDropLabel,
+                    "该在线类型只支持下载，不支持配置安装");
                 return;
             }
             if (decision.Code ==
@@ -1462,8 +2528,10 @@ namespace IiqWorksToolbox
             {
                 e.Effect = DragDropEffects.None;
                 addDropZone.BackColor = Color.FromArgb(84, 67, 33);
-                addDropLabel.Text =
-                    "同名其他版本已绑定：请先拖出旧版本，再拖入新版本。";
+                SetDropHint(
+                    addDropZone,
+                    addDropLabel,
+                    "请先移除同名旧版本");
                 return;
             }
 
@@ -1473,7 +2541,10 @@ namespace IiqWorksToolbox
             addDropZone.BackColor = decision.Allowed
                 ? Color.FromArgb(31, 83, 65)
                 : ToolboxTheme.Surface;
-            addDropLabel.Text = AddDecisionText(decision);
+            SetDropHint(
+                addDropZone,
+                addDropLabel,
+                AddDecisionText(decision));
         }
 
         private void RemoveDropTargetDragEnter(object sender, DragEventArgs e)
@@ -1484,8 +2555,10 @@ namespace IiqWorksToolbox
             {
                 e.Effect = DragDropEffects.Move;
                 removeDropZone.BackColor = Color.FromArgb(84, 67, 33);
-                removeDropLabel.Text =
-                    "先设为当前\n再移除";
+                SetDropHint(
+                    removeDropZone,
+                    removeDropLabel,
+                    "先将配置设为当前再移除");
                 return;
             }
             var decision = ConfigurationWorkbenchPolicy.EvaluateRemove(
@@ -1497,9 +2570,12 @@ namespace IiqWorksToolbox
             removeDropZone.BackColor = decision.Allowed
                 ? Color.FromArgb(92, 50, 38)
                 : ToolboxTheme.Surface;
-            removeDropLabel.Text = decision.Allowed
-                ? "松开后确认\n移除绑定\n\n仓库文件保留"
-                : "不能移除\n" + RemoveRailDecisionText(decision);
+            SetDropHint(
+                removeDropZone,
+                removeDropLabel,
+                decision.Allowed
+                    ? "松开后确认移除绑定；仓库文件保留"
+                    : "不能移除：" + RemoveRailDecisionText(decision));
         }
 
         private void ArmLocalDrag(object sender, MouseEventArgs e)
@@ -1509,8 +2585,33 @@ namespace IiqWorksToolbox
                 return;
             }
             var resource = ResourceAt(localGrid, e.Location);
+            if (resource == null || !resource.CanBindToConfiguration)
+            {
+                CancelArmedDrag();
+                return;
+            }
             ArmResourceDrag(
                 localGrid,
+                resource,
+                DragDropEffects.Copy,
+                CatalogDragFormat,
+                e.Location);
+        }
+
+        private void ArmOnlineDrag(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || operationRunning)
+            {
+                return;
+            }
+            var resource = OnlineResourceAt(e.Location);
+            if (resource == null || !IsKop(resource.ResourceType))
+            {
+                CancelArmedDrag();
+                return;
+            }
+            ArmResourceDrag(
+                onlineGrid,
                 resource,
                 DragDropEffects.Copy,
                 CatalogDragFormat,
@@ -1634,6 +2735,30 @@ namespace IiqWorksToolbox
         private async Task BindByTokenAsync(
             ConfigurationResourceDragToken token)
         {
+            var resource = ResolveCurrentResource(token);
+            if (resource == null)
+            {
+                Report("资源选择已过期，请刷新后重试。", false);
+                return;
+            }
+            if (resource.Source == ResourceCatalogSource.Online)
+            {
+                await BindOnlineByTokenAsync(token, resource);
+                return;
+            }
+            if (!resource.CanBindToConfiguration)
+            {
+                Report(
+                    string.Equals(
+                        NormalizeCatalogType(resource.ResourceType),
+                        "kop",
+                        StringComparison.OrdinalIgnoreCase)
+                        ? "该 KOP 目前只存在于 Cockpit Downloads；" +
+                          "请先加入可安装仓库。"
+                        : "该本地资源仅供查看；只有 KOP 可以安装到配置。",
+                    false);
+                return;
+            }
             if (!SelectedProfileIsActive())
             {
                 PromptActivateSelectedProfile("添加软件包");
@@ -1643,11 +2768,10 @@ namespace IiqWorksToolbox
             var decision = ConfigurationWorkbenchPolicy.EvaluateAdd(
                 interactionSnapshot,
                 token);
-            var resource = ResolveCurrentResource(token);
             if (decision.Code == ConfigurationWorkbenchDecisionCodes.OnlineOnly)
             {
                 Report(
-                    "在线资源不能直接加入配置；请先下载并明确“加入本地仓库”。",
+                    "该在线资源类型只支持下载，不能安装到配置。",
                     false);
                 return;
             }
@@ -1843,6 +2967,423 @@ namespace IiqWorksToolbox
             }
         }
 
+        private async Task BindOnlineByTokenAsync(
+            ConfigurationResourceDragToken token,
+            ResourceCatalogItem resource)
+        {
+            if (resource == null ||
+                resource.Source != ResourceCatalogSource.Online ||
+                !IsKop(resource.ResourceType))
+            {
+                Report(
+                    "该在线资源类型只支持下载，不能安装到配置。",
+                    false);
+                return;
+            }
+            if (!SelectedProfileIsActive())
+            {
+                PromptActivateSelectedProfile("在线安装软件包");
+                return;
+            }
+
+            var localExact = localResources.FirstOrDefault(candidate =>
+                candidate != null &&
+                candidate.CanBindToConfiguration &&
+                string.Equals(
+                    candidate.ResourceFamilyId,
+                    resource.ResourceFamilyId,
+                    StringComparison.Ordinal) &&
+                string.Equals(
+                    candidate.Version,
+                    resource.Version,
+                    StringComparison.OrdinalIgnoreCase));
+            if (localExact != null)
+            {
+                await BindByTokenAsync(
+                    ConfigurationResourceDragToken.FromSnapshot(
+                        interactionSnapshot,
+                        localExact));
+                return;
+            }
+
+            var decision = ConfigurationWorkbenchPolicy.EvaluateAdd(
+                interactionSnapshot,
+                token);
+            if (decision.Code ==
+                ConfigurationWorkbenchDecisionCodes.ReplaceRequired)
+            {
+                Report(
+                    "当前配置已包含同名的其他版本；请先拖到垃圾桶移除旧版本。",
+                    false);
+                return;
+            }
+            if (!decision.Allowed || decision.Code !=
+                ConfigurationWorkbenchDecisionCodes.OnlineReady)
+            {
+                Report(AddDecisionText(decision), false);
+                return;
+            }
+            if (previewMode)
+            {
+                previewOnlineDirectInstallCount++;
+                Report(
+                    "预览确认：在线 KOP 可直接拖入，正式流程会自动完成下载、" +
+                    "校验、入库、前置检查和安装；本次零网络、零写入。",
+                    true);
+                return;
+            }
+            if (!onlineLoggedIn)
+            {
+                Report("请先登录 Cockpit，再直接拖入在线 KOP。", false);
+                return;
+            }
+
+            var item = FindOnlineItem(resource);
+            if (item == null)
+            {
+                Report("在线资源已变化，请刷新在线目录后重试。", false);
+                return;
+            }
+
+            var targetProfile = selectedProfileName;
+            var refreshRepository = false;
+            onlineDownloadCancellation = new CancellationTokenSource();
+            SetBusy(true, "正在准备在线 KOP 精确版本……");
+            ResetInstallProgress(null);
+            ShowInstallProgress(new PackageInstallProgress
+            {
+                Stage = PackageInstallProgressStage.ResolvingDependencies,
+                Percent = 5,
+                Message = "正在确认在线精确版本……",
+            });
+            try
+            {
+                var selection = await ResolveOnlineDownloadSelectionAsync(
+                    item,
+                    resource.Version);
+                ShowInstallProgress(new PackageInstallProgress
+                {
+                    Stage = PackageInstallProgressStage.ResolvingDependencies,
+                    Percent = 10,
+                    Message = "正在下载并校验在线 KOP……",
+                });
+                networkCallCount++;
+                var cancellation = onlineDownloadCancellation;
+                var downloadResult = await Task.Run(() =>
+                    service.DownloadCockpitPackages(
+                        new[] { selection },
+                        delegate(
+                            CockpitDownloadItemResult current,
+                            int completed,
+                            int total)
+                        {
+                            ShowInstallProgress(new PackageInstallProgress
+                            {
+                                Stage = PackageInstallProgressStage
+                                    .ResolvingDependencies,
+                                Percent = total <= 0
+                                    ? 30
+                                    : 10 + (20 * completed / total),
+                                CompletedItems = completed,
+                                TotalItems = total,
+                                Message = "在线下载与校验 " + completed +
+                                    "/" + Math.Max(1, total),
+                            });
+                        },
+                        cancellation.Token));
+                if (!CanUpdateUi())
+                {
+                    return;
+                }
+                var downloaded = downloadResult.Items.FirstOrDefault(result =>
+                    result != null &&
+                    result.Success &&
+                    string.Equals(
+                        result.Identifier,
+                        selection.Identifier,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(
+                        result.Version,
+                        selection.Version,
+                        StringComparison.OrdinalIgnoreCase));
+                if (!IsVerifiedKopDownload(downloaded))
+                {
+                    var message = downloaded == null ||
+                        string.IsNullOrWhiteSpace(downloaded.Message)
+                            ? "在线下载或 KOP 校验失败。"
+                            : downloaded.Message;
+                    ShowInstallFailure(message);
+                    Report(message, false);
+                    return;
+                }
+                lastDownloadedItem = downloaded;
+                refreshRepository = true;
+                RebuildResourceSnapshot();
+
+                var profile = SelectedProfile();
+                var sameName = profile == null
+                    ? null
+                    : profile.Packages.FirstOrDefault(package =>
+                        string.Equals(
+                            package.Name,
+                            downloaded.EmbeddedName,
+                            StringComparison.OrdinalIgnoreCase));
+                if (sameName != null && !string.Equals(
+                        sameName.Version,
+                        downloaded.Version,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    var conflict = "当前配置已包含 " + sameName.Name + " " +
+                        sameName.Version + "；请先移除旧版本。下载文件已保留。";
+                    ShowInstallFailure(conflict);
+                    Report(conflict, false);
+                    return;
+                }
+                if (sameName != null)
+                {
+                    Report("该精确版本已经在当前配置中。", true);
+                    return;
+                }
+
+                ShowInstallProgress(new PackageInstallProgress
+                {
+                    Stage = PackageInstallProgressStage.ResolvingDependencies,
+                    Percent = 35,
+                    Message = "下载校验完成，正在加入本地仓库……",
+                });
+                mutationCallCount++;
+                var importResult = await Task.Run(() =>
+                    service.ImportKopToRepository(
+                        downloaded.TargetFilePath,
+                        downloaded.EmbeddedName,
+                        downloaded.Version,
+                        downloaded.Sha256,
+                        false));
+                if (!CanUpdateUi())
+                {
+                    return;
+                }
+                if (!importResult.Success)
+                {
+                    ShowInstallFailure(importResult.Message);
+                    Report(importResult.Message, false);
+                    return;
+                }
+                ShowInstallProgress(new PackageInstallProgress
+                {
+                    Stage = PackageInstallProgressStage.ResolvingDependencies,
+                    Percent = 45,
+                    Message = "已加入本地仓库，正在检查前置软件包……",
+                });
+                var installPlan = await Task.Run(() =>
+                    service.PlanRepositoryPackageInstall(
+                        downloaded.EmbeddedName,
+                        downloaded.Version,
+                        targetProfile,
+                        downloaded.Sha256));
+                if (!CanUpdateUi())
+                {
+                    return;
+                }
+                if (installPlan == null || !installPlan.Success)
+                {
+                    var planError = installPlan == null
+                        ? "未生成安装计划。"
+                        : installPlan.Error;
+                    var message = "KOP 已下载并加入本地仓库，但前置检查未通过：" +
+                        planError;
+                    ShowInstallFailure(message);
+                    Report(message, false);
+                    return;
+                }
+                if (!string.Equals(
+                        selectedProfileName,
+                        targetProfile,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    !SelectedProfileIsActive())
+                {
+                    ShowInstallFailure(
+                        "当前配置已变化；KOP 已留在本地仓库，未执行安装。");
+                    return;
+                }
+                if (!Confirm(
+                        "确认在线安装",
+                        "在线 KOP 已完成下载、校验并加入本地仓库。\r\n\r\n" +
+                        BuildInstallConfirmation(
+                            targetProfile,
+                            resource,
+                            installPlan)))
+                {
+                    ResetInstallProgress(
+                        "安装进度 · 已下载并入库，当前配置未修改");
+                    Report(
+                        "已取消配置安装；下载文件和本地仓库资源已保留。",
+                        false);
+                    return;
+                }
+
+                mutationCallCount++;
+                var installProgress =
+                    new Progress<PackageInstallProgress>(ShowInstallProgress);
+                var installResult = await Task.Run(() =>
+                    service.BindRepositoryPackageToProfile(
+                        downloaded.EmbeddedName,
+                        downloaded.Version,
+                        targetProfile,
+                        downloaded.Sha256,
+                        false,
+                        installProgress));
+                if (!CanUpdateUi())
+                {
+                    return;
+                }
+                if (!installResult.Success)
+                {
+                    ShowInstallFailure(installResult.Message);
+                }
+                Report(installResult.Message, installResult.Success);
+            }
+            catch (OperationCanceledException)
+            {
+                if (CanUpdateUi())
+                {
+                    ShowInstallFailure("在线安装已取消，当前配置未修改。");
+                    Report("在线安装已取消。", false);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (CanUpdateUi())
+                {
+                    ShowInstallFailure("在线安装失败：" + ex.Message);
+                    Report("在线安装失败：" + ex.Message, false);
+                }
+            }
+            finally
+            {
+                if (onlineDownloadCancellation != null)
+                {
+                    onlineDownloadCancellation.Dispose();
+                    onlineDownloadCancellation = null;
+                }
+                if (CanUpdateUi())
+                {
+                    SetBusy(false, null);
+                    if (refreshRepository)
+                    {
+                        RequestRepositoryRefresh();
+                    }
+                }
+            }
+        }
+
+        private CockpitCatalogItem FindOnlineItem(ResourceCatalogItem resource)
+        {
+            if (resource == null)
+            {
+                return null;
+            }
+            return onlineItems.FirstOrDefault(item =>
+                item != null &&
+                string.Equals(
+                    NormalizeCatalogType(item.Type),
+                    NormalizeCatalogType(resource.ResourceType),
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(
+                    Clean(item.Identifier),
+                    resource.Identifier,
+                    StringComparison.OrdinalIgnoreCase) &&
+                (item.Versions ?? new string[0])
+                    .Concat(new[] { item.Version })
+                    .Any(version => string.Equals(
+                        Clean(version),
+                        resource.Version,
+                        StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private async Task<CockpitDownloadSelection>
+            ResolveOnlineDownloadSelectionAsync(
+                CockpitCatalogItem item,
+                string version)
+        {
+            if (item == null || string.IsNullOrWhiteSpace(version))
+            {
+                throw new InvalidOperationException(
+                    "在线资源或精确版本无效。");
+            }
+            var exactFileName = OnlineFileName(item, version);
+            if (string.IsNullOrWhiteSpace(exactFileName))
+            {
+                networkCallCount++;
+                var details = await Task.Run(() =>
+                    service.ReadCockpitPackageDetails(item, version));
+                MergeOnlineDetails(item, details);
+                exactFileName = OnlineFileName(details, version);
+            }
+            if (string.IsNullOrWhiteSpace(exactFileName))
+            {
+                throw new InvalidOperationException(
+                    "官方详情未返回该精确版本的文件名。");
+            }
+            return new CockpitDownloadSelection
+            {
+                Identifier = item.Identifier,
+                DisplayName = item.DisplayName,
+                Version = version,
+                Type = item.Type,
+                FileName = exactFileName,
+                Tags = item.Tags == null
+                    ? new string[0]
+                    : item.Tags.ToArray(),
+            };
+        }
+
+        private void MergeOnlineDetails(
+            CockpitCatalogItem target,
+            CockpitCatalogItem source)
+        {
+            if (target == null || source == null)
+            {
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(source.Description))
+            {
+                target.Description = source.Description;
+            }
+            if (!string.IsNullOrWhiteSpace(source.Author))
+            {
+                target.Author = source.Author;
+            }
+            if (!string.IsNullOrWhiteSpace(source.FileName))
+            {
+                target.FileName = source.FileName;
+            }
+            foreach (var pair in source.FileNamesByVersion)
+            {
+                target.FileNamesByVersion[pair.Key] = pair.Value;
+            }
+            UpdateOnlineDetails();
+        }
+
+        private static bool IsVerifiedKopDownload(
+            CockpitDownloadItemResult item)
+        {
+            return item != null &&
+                item.Success &&
+                item.FileExists &&
+                item.HashVerified &&
+                item.EmbeddedVersionVerified &&
+                IsKop(item.Type) &&
+                string.Equals(
+                    Path.GetExtension(item.TargetFilePath),
+                    ".kop",
+                    StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(item.EmbeddedName) &&
+                !string.IsNullOrWhiteSpace(item.Version) &&
+                IsSha256(item.Sha256) &&
+                File.Exists(item.TargetFilePath);
+        }
+
         private async Task RemoveSelectedPackageAsync()
         {
             var resource = SelectedGridResource(packageGrid);
@@ -2027,6 +3568,7 @@ namespace IiqWorksToolbox
                 onlineExactVersions.Clear();
                 lastDownloadedItem = null;
                 refreshRevision++;
+                RefreshOnlineTypeFilter();
                 PopulateOnlineGrid();
                 RebuildResourceSnapshot();
                 onlineState.Text = snapshot.Message;
@@ -2050,34 +3592,91 @@ namespace IiqWorksToolbox
             }
         }
 
+        private int QueueSelectedOnlineDownloads()
+        {
+            var selectedItems = SelectedOnlineItems();
+            if (selectedItems.Count == 0)
+            {
+                Report("请选择一个或多个在线资源。", false);
+                return 0;
+            }
+            if (enqueueOnlineDownloads == null)
+            {
+                Report("下载队列暂不可用。", false);
+                return 0;
+            }
+
+            var selections = selectedItems
+                .Select(item =>
+                {
+                    var exactVersion = SelectedOnlineVersion(item);
+                    return new CockpitDownloadSelection
+                    {
+                        Identifier = item.Identifier,
+                        DisplayName = item.DisplayName,
+                        Version = exactVersion,
+                        Type = item.Type,
+                        FileName = OnlineFileName(item, exactVersion),
+                        Tags = item.Tags == null
+                            ? new string[0]
+                            : item.Tags.ToArray(),
+                    };
+                })
+                .Where(selection =>
+                    !string.IsNullOrWhiteSpace(selection.Identifier) &&
+                    !string.IsNullOrWhiteSpace(selection.Version))
+                .ToList();
+            try
+            {
+                var added = enqueueOnlineDownloads(selections);
+                Report(
+                    added > 0
+                        ? "已加入下载队列：" + added + " 项。"
+                        : "所选精确版本已在下载队列中。",
+                    true);
+                return added;
+            }
+            catch (Exception ex)
+            {
+                Report("加入下载队列失败：" + ex.Message, false);
+                return 0;
+            }
+        }
+
         private async Task DownloadSelectedOnlineAsync()
         {
-            var item = SelectedOnlineItem();
-            var version = Clean(Convert.ToString(
-                onlineVersionBox.SelectedItem));
-            if (item == null || string.IsNullOrEmpty(version))
+            var selectedItems = SelectedOnlineItems();
+            if (selectedItems.Count == 0)
             {
-                Report("请选择在线资源及一个精确版本。", false);
+                Report("请选择一个或多个在线资源。", false);
                 return;
             }
             if (previewMode)
             {
-                lastDownloadedItem = new CockpitDownloadItemResult
+                var simulated = selectedItems.Select(item =>
                 {
-                    Identifier = item.Identifier,
-                    DisplayName = item.DisplayName,
-                    Version = version,
-                    Type = item.Type,
-                    TargetFilePath = "preview://downloads/package.kop",
-                    EmbeddedName = item.DisplayName,
-                    Success = true,
-                    FileExists = true,
-                    HashVerified = true,
-                    EmbeddedVersionVerified = true,
-                };
+                    var version = SelectedOnlineVersion(item);
+                    return new CockpitDownloadItemResult
+                    {
+                        Identifier = item.Identifier,
+                        DisplayName = item.DisplayName,
+                        Version = version,
+                        Type = item.Type,
+                        TargetFilePath = "preview://downloads/" +
+                            OnlineFileName(item, version),
+                        EmbeddedName = item.DisplayName,
+                        Success = true,
+                        FileExists = true,
+                        HashVerified = true,
+                        EmbeddedVersionVerified = true,
+                    };
+                }).ToList();
+                lastDownloadedItem = simulated.LastOrDefault(item =>
+                    IsKop(item.Type)) ?? simulated.LastOrDefault();
                 RebuildResourceSnapshot();
                 Report(
-                    "预览下载已模拟完成；未连接网络，也未创建文件。",
+                    "预览批量下载已模拟完成：" + simulated.Count +
+                    " 项；未连接网络，也未创建文件。",
                     true);
                 UpdateControlState();
                 return;
@@ -2092,42 +3691,85 @@ namespace IiqWorksToolbox
                 return;
             }
 
-            var selection = new CockpitDownloadSelection
-            {
-                Identifier = item.Identifier,
-                DisplayName = item.DisplayName,
-                Version = version,
-                Type = item.Type,
-                FileName = OnlineFileName(item, version),
-                Tags = item.Tags == null
-                    ? new string[0]
-                    : item.Tags.ToArray(),
-            };
+            var refreshLocal = false;
             onlineDownloadCancellation = new CancellationTokenSource();
-            SetBusy(true, "正在由 Cockpit 下载并校验精确版本……");
+            SetBusy(
+                true,
+                selectedItems.Count == 1
+                    ? "正在由 Cockpit 下载并校验精确版本……"
+                    : "正在批量下载并逐项校验 " + selectedItems.Count +
+                      " 个精确版本……");
+            ResetInstallProgress(null);
+            ShowInstallProgress(new PackageInstallProgress
+            {
+                Stage = PackageInstallProgressStage.ResolvingDependencies,
+                Percent = 5,
+                Message = "正在确认所选资源的精确版本……",
+            });
             try
             {
+                var selections = new List<CockpitDownloadSelection>();
+                foreach (var item in selectedItems)
+                {
+                    selections.Add(await ResolveOnlineDownloadSelectionAsync(
+                        item,
+                        SelectedOnlineVersion(item)));
+                }
                 networkCallCount++;
                 var cancellation = onlineDownloadCancellation;
                 var result = await Task.Run(() =>
                     service.DownloadCockpitPackages(
-                        new[] { selection },
-                        null,
+                        selections,
+                        delegate(
+                            CockpitDownloadItemResult current,
+                            int completed,
+                            int total)
+                        {
+                            ShowInstallProgress(new PackageInstallProgress
+                            {
+                                Stage = PackageInstallProgressStage
+                                    .InstallingPackages,
+                                Percent = total <= 0
+                                    ? 95
+                                    : 5 + (90 * completed / total),
+                                CompletedItems = completed,
+                                TotalItems = total,
+                                Message = "下载并校验 " + completed + "/" +
+                                    Math.Max(1, total),
+                            });
+                        },
                         cancellation.Token));
                 if (!CanUpdateUi())
                 {
                     return;
                 }
-                lastDownloadedItem = result.Items.FirstOrDefault(itemResult =>
-                    itemResult != null && itemResult.Success);
+                var successful = result.Items.Where(itemResult =>
+                        itemResult != null && itemResult.Success)
+                    .ToList();
+                lastDownloadedItem = successful.LastOrDefault(itemResult =>
+                    IsKop(itemResult.Type)) ?? successful.LastOrDefault();
                 RebuildResourceSnapshot();
-                Report(
-                    result.Success
-                        ? "下载完成并已校验。请明确点击“加入本地仓库”。"
-                        : result.Cancelled
-                            ? "下载已取消；未自动加入本地仓库。"
-                            : "下载失败；未加入本地仓库。",
-                    result.Success);
+                refreshLocal = successful.Count > 0;
+                if (result.Success)
+                {
+                    ShowInstallProgress(new PackageInstallProgress
+                    {
+                        Stage = PackageInstallProgressStage.Completed,
+                        Percent = 100,
+                        Message = "下载完成并已逐项校验",
+                        CompletedItems = successful.Count,
+                        TotalItems = selections.Count,
+                    });
+                }
+                var message = result.Success
+                    ? "已下载并校验 " + successful.Count + " 项；" +
+                      "本地仓库将自动刷新。"
+                    : result.Cancelled
+                        ? "批量下载已取消：成功 " + successful.Count +
+                          " 项，失败 " + result.Failed + " 项。"
+                        : "批量下载完成：成功 " + successful.Count +
+                          " 项，失败 " + result.Failed + " 项。";
+                Report(message, result.Success);
             }
             catch (OperationCanceledException)
             {
@@ -2153,6 +3795,10 @@ namespace IiqWorksToolbox
                 if (CanUpdateUi())
                 {
                     SetBusy(false, null);
+                    if (refreshLocal)
+                    {
+                        RequestRepositoryRefresh();
+                    }
                 }
             }
         }
@@ -2166,7 +3812,7 @@ namespace IiqWorksToolbox
                 Report("请先下载并校验一个精确的 KOP 版本。", false);
                 return;
             }
-            if (!IsKop(lastDownloadedItem.Type) &&
+            if (!IsKop(lastDownloadedItem.Type) ||
                 !string.Equals(
                     Path.GetExtension(lastDownloadedItem.TargetFilePath),
                     ".kop",
@@ -2388,6 +4034,57 @@ namespace IiqWorksToolbox
             RequestRepositoryRefresh();
         }
 
+        private void OpenSelectedLocalLocation()
+        {
+            if (previewMode)
+            {
+                Report("预览确认：文件夹入口已连接，未打开真实目录。", true);
+                return;
+            }
+
+            var resource = SelectedGridResource(localGrid);
+            string location = null;
+            if (resource != null)
+            {
+                localResourceLocations.TryGetValue(
+                    resource.ResourceId,
+                    out location);
+            }
+            if (string.IsNullOrWhiteSpace(location))
+            {
+                location = service.PreferredLocalResourceFolder();
+            }
+
+            try
+            {
+                var fullPath = Path.GetFullPath(location ?? string.Empty);
+                if (File.Exists(fullPath))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = "/select,\"" + fullPath + "\"",
+                        UseShellExecute = true,
+                    });
+                    return;
+                }
+                if (Directory.Exists(fullPath))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = fullPath,
+                        UseShellExecute = true,
+                    });
+                    return;
+                }
+                Report("本地资源目录不存在，请先刷新本地资源。", false);
+            }
+            catch (Exception ex)
+            {
+                Report("无法打开本地资源目录：" + ex.Message, false);
+            }
+        }
+
         private void RequestRepositoryRefresh()
         {
             if (requestRepositoryRefresh != null)
@@ -2464,8 +4161,8 @@ namespace IiqWorksToolbox
                         profile.Name,
                         activeProfileName,
                         StringComparison.OrdinalIgnoreCase)
-                        ? "当前配置已绑定"
-                        : "所选配置已绑定");
+                        ? "当前"
+                        : "已绑定");
                 packageGrid.Rows[index].Tag = resource;
                 RestoreSelection(packageGrid, index, resource, selectedId);
             }
@@ -2473,41 +4170,473 @@ namespace IiqWorksToolbox
 
         private void PopulateLocalGrid()
         {
-            var selectedId = SelectedResourceId(localGrid);
+            var selectedResource = SelectedGridResource(localGrid);
+            var selectedFamilyId = selectedResource == null
+                ? null
+                : selectedResource.ResourceFamilyId;
             var filter = Clean(localSearchBox.Text);
+            var selectedType = NormalizeCatalogType(SelectedLocalType());
+            suppressLocalEvents = true;
             localGrid.Rows.Clear();
-            foreach (var resource in localResources
-                .Where(item => string.IsNullOrEmpty(filter) ||
-                    ContainsIgnoreCase(item.DisplayName, filter) ||
-                    ContainsIgnoreCase(item.Identifier, filter) ||
-                    ContainsIgnoreCase(item.Version, filter))
-                .OrderBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ThenByDescending(item => ParsedVersion(item.Version)))
+            foreach (var family in localResources
+                .GroupBy(item => item.ResourceFamilyId, StringComparer.Ordinal)
+                .Where(group =>
+                    (string.IsNullOrEmpty(selectedType) ||
+                     group.Any(item => string.Equals(
+                         NormalizeCatalogType(item.ResourceType),
+                         selectedType,
+                         StringComparison.OrdinalIgnoreCase))) &&
+                    (string.IsNullOrEmpty(filter) ||
+                     group.Any(item =>
+                         ContainsIgnoreCase(item.DisplayName, filter) ||
+                         ContainsIgnoreCase(item.Identifier, filter) ||
+                         ContainsIgnoreCase(item.Version, filter) ||
+                         ContainsIgnoreCase(item.ResourceType, filter))))
+                .OrderBy(group => group.First().DisplayName,
+                    StringComparer.OrdinalIgnoreCase))
             {
-                var state = resource.HasError
-                    ? "不可用"
-                    : resource.IsBoundToActiveConfiguration
-                        ? "已在配置"
-                        : "本地可用";
-                var compatibility = string.Join(
-                    " · ",
-                    new[]
-                    {
-                        resource.ControllerCompatibility,
-                        resource.SimCompatibility,
-                    }.Where(item => !string.IsNullOrEmpty(item)));
+                var resource = SelectedLocalFamilyVersion(family);
                 var index = localGrid.Rows.Add(
                     resource.DisplayName,
                     resource.Version,
-                    state,
-                    compatibility);
+                    FormatLocalType(resource.ResourceType),
+                    LocalResourceState(resource));
                 localGrid.Rows[index].Tag = resource;
                 if (resource.IsBoundToActiveConfiguration)
                 {
                     localGrid.Rows[index].DefaultCellStyle.BackColor =
                         Color.FromArgb(28, 78, 61);
                 }
-                RestoreSelection(localGrid, index, resource, selectedId);
+                if (string.Equals(
+                        resource.ResourceFamilyId,
+                        selectedFamilyId,
+                        StringComparison.Ordinal))
+                {
+                    localGrid.Rows[index].Selected = true;
+                }
+            }
+            if (localGrid.SelectedRows.Count == 0 &&
+                localGrid.Rows.Count > 0)
+            {
+                localGrid.Rows[0].Selected = true;
+            }
+            suppressLocalEvents = false;
+            PopulateLocalVersions();
+            UpdateControlState();
+        }
+
+        private void RefreshLocalTypeFilter()
+        {
+            var selectedType = SelectedLocalType();
+            var canonicalTypes = new[]
+            {
+                "application",
+                "bundle",
+                "devicedescription",
+                "kop",
+                "kip",
+                "os",
+                "script",
+                "swu",
+                "vcmx",
+            };
+            var availableTypes = canonicalTypes
+                .Concat(localResources.Select(item => item.ResourceType))
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .GroupBy(
+                    NormalizeCatalogType,
+                    StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .OrderBy(OnlineTypeSortOrder)
+                .ThenBy(
+                    FormatOnlineType,
+                    StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            suppressLocalEvents = true;
+            try
+            {
+                localTypeFilterBox.Items.Clear();
+                localTypeFilterBox.Items.Add(new CatalogTypeOption
+                {
+                    Value = string.Empty,
+                    Label = "全部类型 / All",
+                });
+                foreach (var type in availableTypes)
+                {
+                    localTypeFilterBox.Items.Add(new CatalogTypeOption
+                    {
+                        Value = type,
+                        Label = FormatTypeFilterLabel(type),
+                    });
+                }
+                var selectedIndex = 0;
+                for (var index = 1;
+                    index < localTypeFilterBox.Items.Count;
+                    index++)
+                {
+                    var option = localTypeFilterBox.Items[index]
+                        as CatalogTypeOption;
+                    if (option != null && string.Equals(
+                            NormalizeCatalogType(option.Value),
+                            NormalizeCatalogType(selectedType),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedIndex = index;
+                        break;
+                    }
+                }
+                localTypeFilterBox.SelectedIndex = selectedIndex;
+            }
+            finally
+            {
+                suppressLocalEvents = false;
+            }
+        }
+
+        private string SelectedLocalType()
+        {
+            var option = localTypeFilterBox.SelectedItem as CatalogTypeOption;
+            return option == null ? string.Empty : option.Value;
+        }
+
+        private static bool TypeFilterIsBilingual(ComboBox filter)
+        {
+            if (filter == null || filter.Items.Count == 0)
+            {
+                return false;
+            }
+            var options = filter.Items.Cast<object>()
+                .Select(item => item as CatalogTypeOption)
+                .Where(item => item != null)
+                .ToArray();
+            return options.Length == filter.Items.Count &&
+                options.Any(item => string.IsNullOrEmpty(item.Value) &&
+                    string.Equals(
+                        item.Label,
+                        "全部类型 / All",
+                        StringComparison.Ordinal)) &&
+                options.All(item =>
+                    !string.IsNullOrWhiteSpace(item.Label) &&
+                    item.Label.Contains(" / "));
+        }
+
+        private void PopulateLocalVersions()
+        {
+            var resource = SelectedGridResource(localGrid);
+            suppressLocalEvents = true;
+            localVersionBox.Items.Clear();
+            if (resource != null)
+            {
+                var versions = localResources
+                    .Where(item => string.Equals(
+                        item.ResourceFamilyId,
+                        resource.ResourceFamilyId,
+                        StringComparison.Ordinal))
+                    .Select(item => item.Version)
+                    .Where(value => !string.IsNullOrEmpty(value))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderByDescending(ParsedVersion)
+                    .ThenByDescending(value => value,
+                        StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                foreach (var candidate in versions)
+                {
+                    localVersionBox.Items.Add(candidate);
+                }
+                string preferred;
+                if (!localExactVersions.TryGetValue(
+                        resource.ResourceFamilyId,
+                        out preferred))
+                {
+                    preferred = versions.FirstOrDefault();
+                }
+                var selected = versions.FindIndex(value => string.Equals(
+                    value,
+                    preferred,
+                    StringComparison.OrdinalIgnoreCase));
+                localVersionBox.SelectedIndex = selected >= 0
+                    ? selected
+                    : versions.Count > 0 ? 0 : -1;
+                StoreSelectedLocalVersion();
+            }
+            suppressLocalEvents = false;
+            ApplySelectedLocalVersionToRow();
+        }
+
+        private void StoreSelectedLocalVersion()
+        {
+            var resource = SelectedGridResource(localGrid);
+            var version = Clean(Convert.ToString(
+                localVersionBox.SelectedItem));
+            if (resource != null && !string.IsNullOrEmpty(version))
+            {
+                localExactVersions[resource.ResourceFamilyId] = version;
+            }
+        }
+
+        private void ApplySelectedLocalVersionToRow()
+        {
+            if (localGrid.SelectedRows.Count == 0)
+            {
+                UpdateLocalDetails();
+                return;
+            }
+            var row = localGrid.SelectedRows[0];
+            var current = row.Tag as ResourceCatalogItem;
+            var version = Clean(Convert.ToString(
+                localVersionBox.SelectedItem));
+            if (current == null || string.IsNullOrEmpty(version))
+            {
+                UpdateLocalDetails();
+                return;
+            }
+            var selected = localResources.FirstOrDefault(item =>
+                string.Equals(
+                    item.ResourceFamilyId,
+                    current.ResourceFamilyId,
+                    StringComparison.Ordinal) &&
+                string.Equals(
+                    item.Version,
+                    version,
+                    StringComparison.OrdinalIgnoreCase));
+            if (selected == null)
+            {
+                UpdateLocalDetails();
+                return;
+            }
+            row.Tag = selected;
+            row.Cells["Version"].Value = selected.Version;
+            row.Cells["Type"].Value =
+                FormatLocalType(selected.ResourceType);
+            row.Cells["State"].Value = LocalResourceState(selected);
+            row.DefaultCellStyle.BackColor =
+                selected.IsBoundToActiveConfiguration
+                    ? Color.FromArgb(28, 78, 61)
+                    : ToolboxTheme.Surface;
+            UpdateLocalDetails();
+        }
+
+        private void UpdateLocalDetails()
+        {
+            var resource = SelectedGridResource(localGrid);
+            SetResourceDescription(
+                localDescription,
+                resource == null ? null : resource.Description,
+                resource == null ? null : resource.Author);
+        }
+
+        private ResourceCatalogItem SelectedLocalFamilyVersion(
+            IEnumerable<ResourceCatalogItem> family)
+        {
+            var versions = (family ?? Enumerable.Empty<ResourceCatalogItem>())
+                .OrderByDescending(item => ParsedVersion(item.Version))
+                .ThenByDescending(item => item.Version,
+                    StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (versions.Count == 0)
+            {
+                return null;
+            }
+            string selected;
+            if (localExactVersions.TryGetValue(
+                    versions[0].ResourceFamilyId,
+                    out selected))
+            {
+                var exact = versions.FirstOrDefault(item => string.Equals(
+                    item.Version,
+                    selected,
+                    StringComparison.OrdinalIgnoreCase));
+                if (exact != null)
+                {
+                    return exact;
+                }
+            }
+            return versions[0];
+        }
+
+        private static string LocalResourceState(ResourceCatalogItem resource)
+        {
+            if (resource == null || resource.HasError)
+            {
+                return "不可用";
+            }
+            if (resource.IsBoundToActiveConfiguration)
+            {
+                return "已在配置";
+            }
+            if (resource.CanBindToConfiguration)
+            {
+                return "可安装";
+            }
+            return string.Equals(
+                    NormalizeCatalogType(resource.ResourceType),
+                    "kop",
+                    StringComparison.OrdinalIgnoreCase)
+                ? "已下载"
+                : "本地";
+        }
+
+        private static string FormatLocalType(string value)
+        {
+            switch (NormalizeCatalogType(value))
+            {
+                case "application": return "应用";
+                case "bundle": return "资源包";
+                case "devicedescription": return "设备描述";
+                case "kop": return "KOP";
+                case "kip": return "KIP";
+                case "os": return "系统";
+                case "script": return "脚本";
+                case "swu": return "SWU";
+                case "vcmx": return "VCMX";
+                default:
+                    return string.IsNullOrWhiteSpace(value)
+                        ? "未知"
+                        : value.Trim();
+            }
+        }
+
+        private static string FormatTypeFilterLabel(string value)
+        {
+            switch (NormalizeCatalogType(value))
+            {
+                case "application": return "应用 / Application";
+                case "bundle": return "资源包 / Bundle";
+                case "devicedescription":
+                    return "设备描述 / Device Description";
+                case "kop": return "软件包 / KOP";
+                case "kip": return "安装包 / KIP";
+                case "os": return "系统 / OS";
+                case "script": return "脚本 / Script";
+                case "swu": return "软件更新 / SWU";
+                case "vcmx": return "可视化组件 / VCMX";
+                default:
+                    return string.IsNullOrWhiteSpace(value)
+                        ? "未知 / Unknown"
+                        : value.Trim();
+            }
+        }
+
+        private void RefreshOnlineTypeFilter()
+        {
+            var selectedType = SelectedOnlineType();
+            var canonicalTypes = new[]
+            {
+                "application",
+                "bundle",
+                "devicedescription",
+                "kop",
+                "kip",
+                "os",
+                "script",
+                "swu",
+                "vcmx",
+            };
+            var availableTypes = canonicalTypes
+                .Concat(onlineItems.Select(item => item.Type))
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .GroupBy(
+                    NormalizeCatalogType,
+                    StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .OrderBy(OnlineTypeSortOrder)
+                .ThenBy(
+                    FormatOnlineType,
+                    StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            suppressOnlineEvents = true;
+            try
+            {
+                onlineTypeFilterBox.Items.Clear();
+                onlineTypeFilterBox.Items.Add(new CatalogTypeOption
+                {
+                    Value = string.Empty,
+                    Label = "全部类型 / All",
+                });
+                foreach (var type in availableTypes)
+                {
+                    onlineTypeFilterBox.Items.Add(new CatalogTypeOption
+                    {
+                        Value = type,
+                        Label = FormatTypeFilterLabel(type),
+                    });
+                }
+                var selectedIndex = 0;
+                for (var index = 1;
+                    index < onlineTypeFilterBox.Items.Count;
+                    index++)
+                {
+                    var option = onlineTypeFilterBox.Items[index]
+                        as CatalogTypeOption;
+                    if (option != null && string.Equals(
+                            NormalizeCatalogType(option.Value),
+                            NormalizeCatalogType(selectedType),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedIndex = index;
+                        break;
+                    }
+                }
+                onlineTypeFilterBox.SelectedIndex = selectedIndex;
+            }
+            finally
+            {
+                suppressOnlineEvents = false;
+            }
+        }
+
+        private string SelectedOnlineType()
+        {
+            var option = onlineTypeFilterBox.SelectedItem as CatalogTypeOption;
+            return option == null ? string.Empty : option.Value;
+        }
+
+        private static string NormalizeCatalogType(string value)
+        {
+            return (value ?? string.Empty)
+                .Trim()
+                .Replace("_", string.Empty)
+                .Replace("-", string.Empty)
+                .Replace(" ", string.Empty)
+                .ToLowerInvariant();
+        }
+
+        private static int OnlineTypeSortOrder(string value)
+        {
+            switch (NormalizeCatalogType(value))
+            {
+                case "application": return 0;
+                case "bundle": return 1;
+                case "devicedescription": return 2;
+                case "kop": return 3;
+                case "kip": return 4;
+                case "os": return 5;
+                case "script": return 6;
+                case "swu": return 7;
+                case "vcmx": return 8;
+                default: return 100;
+            }
+        }
+
+        private static string FormatOnlineType(string value)
+        {
+            switch (NormalizeCatalogType(value))
+            {
+                case "application": return "Application";
+                case "bundle": return "Bundle";
+                case "devicedescription": return "Device Description";
+                case "kop": return "KOP";
+                case "kip": return "KIP";
+                case "os": return "OS";
+                case "script": return "Script";
+                case "swu": return "SWU";
+                case "vcmx": return "VCMX";
+                default:
+                    return string.IsNullOrWhiteSpace(value)
+                        ? "未知"
+                        : value.Trim();
             }
         }
 
@@ -2517,14 +4646,21 @@ namespace IiqWorksToolbox
                 ? null
                 : SelectedOnlineItem().Identifier;
             var filter = Clean(onlineSearchBox.Text);
+            var selectedType = NormalizeCatalogType(SelectedOnlineType());
             suppressOnlineEvents = true;
             onlineGrid.Rows.Clear();
             foreach (var item in onlineItems
-                .Where(candidate => string.IsNullOrEmpty(filter) ||
-                    ContainsIgnoreCase(candidate.DisplayName, filter) ||
-                    ContainsIgnoreCase(candidate.Identifier, filter) ||
-                    ContainsIgnoreCase(candidate.Version, filter) ||
-                    ContainsIgnoreCase(candidate.Type, filter))
+                .Where(candidate =>
+                    (string.IsNullOrEmpty(selectedType) ||
+                     string.Equals(
+                         NormalizeCatalogType(candidate.Type),
+                         selectedType,
+                         StringComparison.OrdinalIgnoreCase)) &&
+                    (string.IsNullOrEmpty(filter) ||
+                     ContainsIgnoreCase(candidate.DisplayName, filter) ||
+                     ContainsIgnoreCase(candidate.Identifier, filter) ||
+                     ContainsIgnoreCase(candidate.Version, filter) ||
+                     ContainsIgnoreCase(candidate.Type, filter)))
                 .OrderBy(candidate => candidate.DisplayName,
                     StringComparer.OrdinalIgnoreCase))
             {
@@ -2533,7 +4669,7 @@ namespace IiqWorksToolbox
                         ? item.Identifier
                         : item.DisplayName,
                     FirstOnlineVersion(item),
-                    item.Type);
+                    FormatOnlineType(item.Type));
                 onlineGrid.Rows[index].Tag = item;
                 if (string.Equals(
                         item.Identifier,
@@ -2591,6 +4727,64 @@ namespace IiqWorksToolbox
                 StoreSelectedOnlineVersion();
             }
             suppressOnlineEvents = false;
+            ApplySelectedOnlineVersionToRow();
+            UpdateOnlineDetails();
+        }
+
+        private void ApplySelectedOnlineVersionToRow()
+        {
+            var item = SelectedOnlineItem();
+            if (item == null || onlineGrid.CurrentRow == null)
+            {
+                return;
+            }
+            var version = SelectedOnlineVersion(item);
+            if (!string.IsNullOrEmpty(version) &&
+                onlineGrid.CurrentRow.Cells["Latest"] != null)
+            {
+                onlineGrid.CurrentRow.Cells["Latest"].Value = version;
+            }
+        }
+
+        private void UpdateOnlineDetails()
+        {
+            var item = SelectedOnlineItem();
+            SetResourceDescription(
+                onlineDescription,
+                item == null ? null : item.Description,
+                item == null ? null : item.Author);
+        }
+
+        private void SetResourceDescription(
+            Label target,
+            string description,
+            string author)
+        {
+            if (target == null)
+            {
+                return;
+            }
+            var cleanDescription = CompactDescription(description);
+            var cleanAuthor = CompactDescription(author);
+            if (string.IsNullOrEmpty(cleanDescription))
+            {
+                cleanDescription = "暂无介绍 / No description available";
+            }
+            var body = string.IsNullOrEmpty(cleanAuthor)
+                ? cleanDescription
+                : cleanDescription + "  ·  " + cleanAuthor;
+            target.Text = "简介 / Description\r\n" + body;
+            workbenchToolTip.SetToolTip(target, body);
+        }
+
+        private static string CompactDescription(string value)
+        {
+            var parts = (value ?? string.Empty)
+                .Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            var result = string.Join(" ", parts);
+            return result.Length <= 520
+                ? result
+                : result.Substring(0, 517) + "…";
         }
 
         private void StoreSelectedOnlineVersion()
@@ -2614,14 +4808,56 @@ namespace IiqWorksToolbox
                 packages.Select(item => PackageKey(item.Name, item.Version)),
                 StringComparer.OrdinalIgnoreCase);
 
-            localResources = localRepositoryRecords
+            var catalogRecords = localCatalogRecords.Count > 0
+                ? localCatalogRecords.Select(CloneLocalResource).ToList()
+                : localRepositoryRecords.Select(record =>
+                {
+                    var fallback = new LocalResourceInfo
+                    {
+                        ResourceType = "kop",
+                        Identifier = record.Name,
+                        DisplayName = record.Name,
+                        Version = record.Version,
+                        LocalPath = record.KopPath,
+                        Sha256 = record.Sha256,
+                        ControllerCompatibility =
+                            record.ControllerCompatibility,
+                        SimCompatibility = record.SimCompatibility,
+                        Source = "option-packages",
+                        IsInstallableKop =
+                            string.IsNullOrWhiteSpace(record.Error) &&
+                            !string.IsNullOrWhiteSpace(record.Sha256),
+                        Error = record.Error,
+                    };
+                    fallback.ReferencedProfiles.AddRange(
+                        record.ReferencedProfiles ?? new List<string>());
+                    return fallback;
+                }).ToList();
+            localResourceLocations.Clear();
+            localResources = catalogRecords
                 .Select(record =>
                 {
-                    var copy = CloneRepositoryRecord(record);
-                    copy.IsLoadedByActiveProfile = boundKeys.Contains(
-                        PackageKey(copy.Name, copy.Version));
-                    return ResourceCatalogItem.FromLocalRepository(copy);
+                    record.IsLoadedByActiveProfile =
+                        string.Equals(
+                            NormalizeCatalogType(record.ResourceType),
+                            "kop",
+                            StringComparison.OrdinalIgnoreCase) &&
+                        boundKeys.Contains(PackageKey(
+                            record.Identifier,
+                            record.Version));
+                    var resource =
+                        ResourceCatalogItem.FromLocalResource(record);
+                    if (!string.IsNullOrWhiteSpace(record.LocalPath))
+                    {
+                        localResourceLocations[resource.ResourceId] =
+                            record.LocalPath;
+                    }
+                    return resource;
                 })
+                .GroupBy(item => item.ResourceId, StringComparer.Ordinal)
+                .Select(group => group
+                    .OrderByDescending(item => item.CanBindToConfiguration)
+                    .First())
                 .ToList();
             foreach (var package in packages)
             {
@@ -2721,32 +4957,56 @@ namespace IiqWorksToolbox
             deleteProfileButton.Enabled = environmentMutable &&
                 profileValid &&
                 !isActive;
-            deleteProfileButton.Text = isActive ? "不可删除" : "删除";
-            switchProfileButton.Text = isActive
+            deleteProfileButton.Text = string.Empty;
+            var deleteHint = isActive
+                ? "当前配置不能删除"
+                : "删除配置";
+            deleteProfileButton.AccessibleDescription = deleteHint;
+            workbenchToolTip.SetToolTip(deleteProfileButton, deleteHint);
+            switchProfileButton.Text = string.Empty;
+            var switchHint = isActive
                 ? "已是当前"
                 : blockingProcessCount > 0
                     ? "关闭 Sim 后切换"
                     : "设为当前";
+            switchProfileButton.AccessibleDescription = switchHint;
+            workbenchToolTip.SetToolTip(switchProfileButton, switchHint);
             localRefreshButton.Enabled = !operationRunning && !previewMode;
             localSearchBox.Enabled = !operationRunning;
+            localTypeFilterBox.Enabled = !operationRunning;
             localGrid.Enabled = !operationRunning;
+            localVersionBox.Enabled = !operationRunning &&
+                SelectedGridResource(localGrid) != null;
+            localFolderButton.Enabled = !operationRunning &&
+                (previewMode ||
+                 SelectedGridResource(localGrid) != null ||
+                 Directory.Exists(service.PreferredLocalResourceFolder()));
             packageGrid.Enabled = !operationRunning;
+            var selectedLocalResource = SelectedGridResource(localGrid);
             addLocalButton.Enabled = environmentMutable &&
                 profileValid &&
-                SelectedGridResource(localGrid) != null;
+                selectedLocalResource != null &&
+                selectedLocalResource.CanBindToConfiguration;
             removePackageButton.Enabled = environmentMutable &&
                 profileValid &&
                 SelectedGridResource(packageGrid) != null;
             removeDropZone.Enabled = environmentMutable && profileValid;
             removeDropZone.Invalidate();
-            addLocalButton.Text = AddButtonText(
+            addLocalButton.Text = string.Empty;
+            var addHint = AddButtonText(
+                hasProfile,
+                profileValid,
+                isActive,
+                selectedLocalResource);
+            addLocalButton.AccessibleDescription = addHint;
+            workbenchToolTip.SetToolTip(addLocalButton, addHint);
+            removePackageButton.Text = string.Empty;
+            var removeHint = RemoveButtonText(
                 hasProfile,
                 profileValid,
                 isActive);
-            removePackageButton.Text = RemoveButtonText(
-                hasProfile,
-                profileValid,
-                isActive);
+            removePackageButton.AccessibleDescription = removeHint;
+            workbenchToolTip.SetToolTip(removePackageButton, removeHint);
 
             onlineLoginButton.Enabled = !operationRunning &&
                 !previewMode &&
@@ -2756,18 +5016,46 @@ namespace IiqWorksToolbox
             onlineSearchBox.Enabled = !operationRunning;
             onlineGrid.Enabled = !operationRunning;
             onlineVersionBox.Enabled = !operationRunning;
+            var selectedOnlineCount = SelectedOnlineItems().Count;
             onlineDownloadButton.Enabled = !operationRunning &&
-                SelectedOnlineItem() != null &&
+                selectedOnlineCount > 0 &&
                 onlineVersionBox.SelectedItem != null;
+            onlineQueueButton.Enabled = !operationRunning &&
+                enqueueOnlineDownloads != null &&
+                selectedOnlineCount > 0 &&
+                onlineVersionBox.SelectedItem != null;
+            workbenchToolTip.SetToolTip(
+                onlineDownloadButton,
+                selectedOnlineCount > 1
+                    ? "批量下载所选 " + selectedOnlineCount +
+                      " 个精确版本"
+                    : "下载所选精确版本（Ctrl/Shift 多选）");
+            workbenchToolTip.SetToolTip(
+                onlineQueueButton,
+                selectedOnlineCount > 1
+                    ? "添加所选 " + selectedOnlineCount +
+                      " 个精确版本到下载队列"
+                    : "添加到下载队列（Ctrl/Shift 多选）");
             importDownloadedButton.Enabled = !operationRunning &&
                 lastDownloadedItem != null &&
-                lastDownloadedItem.Success;
+                lastDownloadedItem.Success &&
+                IsKop(lastDownloadedItem.Type) &&
+                string.Equals(
+                     Path.GetExtension(lastDownloadedItem.TargetFilePath),
+                     ".kop",
+                     StringComparison.OrdinalIgnoreCase);
+            workbenchToolTip.SetToolTip(
+                importDownloadedButton,
+                importDownloadedButton.Enabled
+                    ? "将已下载 KOP 加入本地仓库"
+                    : "仅 KOP 可加入配置仓库");
         }
 
         private string AddButtonText(
             bool hasProfile,
             bool profileValid,
-            bool isActive)
+            bool isActive,
+            ResourceCatalogItem selectedResource)
         {
             if (!service.Paths.SimInstalled)
             {
@@ -2785,8 +5073,23 @@ namespace IiqWorksToolbox
             {
                 return "配置异常，不能添加";
             }
+            if (selectedResource == null)
+            {
+                return "选择一个 KOP 精确版本";
+            }
+            if (!string.Equals(
+                    NormalizeCatalogType(selectedResource.ResourceType),
+                    "kop",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return "该类型仅供查看；只有 KOP 可安装到配置";
+            }
+            if (!selectedResource.CanBindToConfiguration)
+            {
+                return "该 KOP 尚未加入可安装仓库";
+            }
             return isActive
-                ? "添加所选精确版本到配置"
+                ? "安装所选 KOP 精确版本到配置"
                 : "设为当前以添加所选";
         }
 
@@ -2894,6 +5197,7 @@ namespace IiqWorksToolbox
                 return;
             }
 
+            installProgressHost.Visible = true;
             installProgressIndeterminate = update.IsIndeterminate;
             installProgressPercent = Math.Max(
                 installProgressPercent,
@@ -2926,6 +5230,7 @@ namespace IiqWorksToolbox
             }
             installProgressTimer.Stop();
             installProgressIndeterminate = false;
+            installProgressHost.Visible = true;
             installProgressText.ForeColor = Color.FromArgb(238, 128, 114);
             installProgressFill.BackColor = Color.FromArgb(205, 75, 64);
             installProgressText.Text = string.IsNullOrWhiteSpace(message)
@@ -2938,6 +5243,8 @@ namespace IiqWorksToolbox
         {
             installProgressTimer.Stop();
             installProgressIndeterminate = false;
+            installProgressHost.Visible =
+                !string.IsNullOrWhiteSpace(message);
             installProgressPercent = 0;
             installProgressOffset = 0;
             installProgressText.ForeColor = ToolboxTheme.Muted;
@@ -3000,6 +5307,38 @@ namespace IiqWorksToolbox
             UpdateControlState();
         }
 
+        private static int ScaleLogical(Control control, int logicalPixels)
+        {
+            var dpi = control == null || control.DeviceDpi <= 0
+                ? 96
+                : control.DeviceDpi;
+            return Math.Max(
+                1,
+                (int)Math.Round(logicalPixels * dpi / 96D));
+        }
+
+        private static void LayoutSegmentedSourceSwitch(
+            TableLayoutPanel sourceSwitch)
+        {
+            if (sourceSwitch == null ||
+                sourceSwitch.ColumnStyles.Count < 4)
+            {
+                return;
+            }
+
+            var gap = ScaleLogical(sourceSwitch, 8);
+            var desiredWidth = ScaleLogical(sourceSwitch, 108);
+            var available = Math.Max(
+                0,
+                sourceSwitch.ClientSize.Width -
+                    sourceSwitch.Padding.Horizontal);
+            var maximumWidth = Math.Max(1, (available - gap) / 2);
+            var buttonWidth = Math.Min(desiredWidth, maximumWidth);
+            sourceSwitch.ColumnStyles[0].Width = buttonWidth;
+            sourceSwitch.ColumnStyles[1].Width = gap;
+            sourceSwitch.ColumnStyles[2].Width = buttonWidth;
+        }
+
         private void SelectSource(ResourceCatalogSource source)
         {
             selectedSource = source;
@@ -3014,8 +5353,12 @@ namespace IiqWorksToolbox
             {
                 onlinePage.BringToFront();
             }
-            ToolboxTheme.ApplyButton(localSourceButton, local);
-            ToolboxTheme.ApplyButton(onlineSourceButton, !local);
+            ToolboxTheme.ApplySegmentedSourceState(
+                localSourceButton,
+                local);
+            ToolboxTheme.ApplySegmentedSourceState(
+                onlineSourceButton,
+                !local);
         }
 
         private KopProfileInfo SelectedProfile()
@@ -3048,31 +5391,110 @@ namespace IiqWorksToolbox
                 service.Paths.SimInstalled;
         }
 
+        private void SetDropHint(
+            Panel zone,
+            Label label,
+            string hint)
+        {
+            if (zone == null || label == null)
+            {
+                return;
+            }
+
+            var cleanHint = Clean(hint);
+            label.Text = string.Empty;
+            label.AccessibleDescription = cleanHint;
+            zone.AccessibleDescription = cleanHint;
+            workbenchToolTip.SetToolTip(zone, cleanHint);
+            workbenchToolTip.SetToolTip(label, cleanHint);
+            label.Invalidate();
+            zone.Invalidate();
+        }
+
+        private static Color DropHintColor(Panel zone)
+        {
+            if (zone == null || !zone.Enabled)
+            {
+                return ToolboxTheme.Muted;
+            }
+            if (zone.BackColor == Color.FromArgb(31, 83, 65))
+            {
+                return Color.FromArgb(48, 185, 139);
+            }
+            if (zone.BackColor == Color.FromArgb(84, 67, 33))
+            {
+                return Color.FromArgb(245, 190, 67);
+            }
+            if (zone.BackColor == Color.FromArgb(68, 47, 34) ||
+                zone.BackColor == Color.FromArgb(92, 50, 38))
+            {
+                return Color.FromArgb(238, 128, 114);
+            }
+            return ToolboxTheme.Muted;
+        }
+
         private void ResetDropHints()
         {
             if (SelectedProfile() == null)
             {
-                addDropLabel.Text = "请先选择一个配置。";
-                removeDropLabel.Text = "先选择配置\n再移除";
+                SetDropHint(
+                    addDropZone,
+                    addDropLabel,
+                    "请先选择配置");
+                SetDropHint(
+                    removeDropZone,
+                    removeDropLabel,
+                    "请先选择配置");
                 return;
             }
             if (!SelectedProfileIsActive())
             {
-                addDropLabel.Text = "非当前配置只读 · 请先设为当前再添加";
-                removeDropLabel.Text = "非当前配置\n只读";
+                SetDropHint(
+                    addDropZone,
+                    addDropLabel,
+                    "非当前配置只读；请先设为当前");
+                SetDropHint(
+                    removeDropZone,
+                    removeDropLabel,
+                    "非当前配置只读；请先设为当前");
                 return;
             }
-            addDropLabel.Text =
-                "将“本地资源”拖到此处或下方列表以加入配置";
-            removeDropLabel.Text =
-                "拖到此处\n\n解除绑定\n仓库保留";
+            SetDropHint(
+                addDropZone,
+                addDropLabel,
+                "从右侧本地或在线仓库拖入 KOP");
+            SetDropHint(
+                removeDropZone,
+                removeDropLabel,
+                "拖入或点击垃圾桶移除绑定；仓库文件保留");
         }
 
         private CockpitCatalogItem SelectedOnlineItem()
         {
+            if (onlineGrid.CurrentRow != null &&
+                onlineGrid.CurrentRow.Selected)
+            {
+                return onlineGrid.CurrentRow.Tag as CockpitCatalogItem;
+            }
             return onlineGrid.SelectedRows.Count == 0
                 ? null
-                : onlineGrid.SelectedRows[0].Tag as CockpitCatalogItem;
+                : onlineGrid.SelectedRows.Cast<DataGridViewRow>()
+                    .OrderBy(row => row.Index)
+                    .Select(row => row.Tag as CockpitCatalogItem)
+                    .FirstOrDefault(item => item != null);
+        }
+
+        private IList<CockpitCatalogItem> SelectedOnlineItems()
+        {
+            return onlineGrid.SelectedRows.Cast<DataGridViewRow>()
+                .OrderBy(row => row.Index)
+                .Select(row => row.Tag as CockpitCatalogItem)
+                .Where(item => item != null)
+                .GroupBy(
+                    OnlineFamilyKey,
+                    StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .ToList();
         }
 
         private ResourceCatalogItem SelectedOnlineResource()
@@ -3140,6 +5562,31 @@ namespace IiqWorksToolbox
             grid.ClearSelection();
             grid.Rows[hit.RowIndex].Selected = true;
             return grid.Rows[hit.RowIndex].Tag as ResourceCatalogItem;
+        }
+
+        private ResourceCatalogItem OnlineResourceAt(Point location)
+        {
+            var hit = onlineGrid.HitTest(location.X, location.Y);
+            if (hit.RowIndex < 0 || hit.RowIndex >= onlineGrid.Rows.Count)
+            {
+                return null;
+            }
+            var item = onlineGrid.Rows[hit.RowIndex].Tag as CockpitCatalogItem;
+            if (item == null)
+            {
+                return null;
+            }
+            var version = SelectedOnlineVersion(item);
+            var resourceId = ResourceCatalogItem.BuildResourceId(
+                string.IsNullOrWhiteSpace(item.Type) ? "unknown" : item.Type,
+                string.IsNullOrWhiteSpace(item.Identifier)
+                    ? item.DisplayName
+                    : item.Identifier,
+                version);
+            return onlineResources.FirstOrDefault(resource => string.Equals(
+                resource.ResourceId,
+                resourceId,
+                StringComparison.Ordinal));
         }
 
         private static void SelectRowAt(DataGridView grid, Point location)
@@ -3228,7 +5675,26 @@ namespace IiqWorksToolbox
             {
                 return result;
             }
-            return item == null ? string.Empty : item.FileName;
+            if (item == null || string.IsNullOrWhiteSpace(item.FileName))
+            {
+                return string.Empty;
+            }
+            if (string.Equals(
+                    Clean(item.Version),
+                    Clean(version),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return item.FileName;
+            }
+            var knownVersions = (item.Versions ?? new string[0])
+                .Concat(new[] { item.Version })
+                .Select(Clean)
+                .Where(value => !string.IsNullOrEmpty(value))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            return knownVersions.Length <= 1
+                ? item.FileName
+                : string.Empty;
         }
 
         private static string AddDecisionText(
@@ -3241,8 +5707,10 @@ namespace IiqWorksToolbox
             {
                 case ConfigurationWorkbenchDecisionCodes.LocalReady:
                     return "可加入：释放后仍需确认。";
+                case ConfigurationWorkbenchDecisionCodes.OnlineReady:
+                    return "可在线安装：释放后自动下载、校验、入库并检查前置。";
                 case ConfigurationWorkbenchDecisionCodes.OnlineOnly:
-                    return "在线资源必须先下载并加入本地仓库。";
+                    return "该在线类型只支持下载，不支持配置安装。";
                 case ConfigurationWorkbenchDecisionCodes.AlreadyBound:
                     return "该精确版本已经在配置中。";
                 case ConfigurationWorkbenchDecisionCodes.ReplaceRequired:
@@ -3251,6 +5719,8 @@ namespace IiqWorksToolbox
                     return "当前状态不允许修改配置。";
                 case ConfigurationWorkbenchDecisionCodes.LocalNotReady:
                     return "本地资源不可用或校验失败。";
+                case ConfigurationWorkbenchDecisionCodes.LocalViewOnly:
+                    return "该本地类型仅供查看；只有可安装仓库中的 KOP 可加入配置。";
                 default:
                     return "拖放数据已过期，请刷新后重试。";
             }
@@ -3386,6 +5856,64 @@ namespace IiqWorksToolbox
             return result;
         }
 
+        private static LocalResourceInfo CloneLocalResource(
+            LocalResourceInfo source)
+        {
+            var result = new LocalResourceInfo
+            {
+                ResourceType = Clean(source.ResourceType),
+                Identifier = Clean(source.Identifier),
+                DisplayName = Clean(source.DisplayName),
+                Version = Clean(source.Version),
+                LocalPath = source.LocalPath,
+                Sha256 = source.Sha256,
+                Description = source.Description,
+                Author = source.Author,
+                ControllerCompatibility = source.ControllerCompatibility,
+                SimCompatibility = source.SimCompatibility,
+                Source = source.Source,
+                IsInstallableKop = source.IsInstallableKop,
+                IsLoadedByActiveProfile =
+                    source.IsLoadedByActiveProfile,
+                Error = source.Error,
+            };
+            foreach (var profile in source.ReferencedProfiles ??
+                new List<string>())
+            {
+                result.ReferencedProfiles.Add(profile);
+            }
+            return result;
+        }
+
+        private static LocalResourceInfo NewPreviewLocalResource(
+            string resourceType,
+            string identifier,
+            string displayName,
+            string version,
+            bool installableKop,
+            string sha256,
+            bool bound)
+        {
+            return new LocalResourceInfo
+            {
+                ResourceType = resourceType,
+                Identifier = identifier,
+                DisplayName = displayName,
+                Version = version,
+                LocalPath = "preview://local/" +
+                    identifier + "/" + version,
+                Sha256 = sha256,
+                Description = "本地 " + FormatLocalType(resourceType) +
+                    " 资源；可选择精确版本并查看文件位置。",
+                Author = "KUKA",
+                Source = installableKop
+                    ? "option-packages"
+                    : "cockpit-downloads",
+                IsInstallableKop = installableKop,
+                IsLoadedByActiveProfile = bound,
+            };
+        }
+
         private static CockpitCatalogItem CloneOnlineItem(
             CockpitCatalogItem source)
         {
@@ -3452,9 +5980,23 @@ namespace IiqWorksToolbox
             foreach (var version in item.Versions)
             {
                 item.FileNamesByVersion[version] =
-                    identifier + "_" + version + ".kop";
+                    identifier + "_" + version +
+                    PreviewExtensionForType(type);
             }
             return item;
+        }
+
+        private static string PreviewExtensionForType(string type)
+        {
+            switch (NormalizeCatalogType(type))
+            {
+                case "kop": return ".kop";
+                case "kip": return ".kip";
+                case "vcmx": return ".vcmx";
+                case "os": return ".os";
+                case "swu": return ".swu";
+                default: return ".zip";
+            }
         }
 
         private static Panel NewCard()
@@ -3479,7 +6021,7 @@ namespace IiqWorksToolbox
             };
             var titleLabel = NewLabel(
                 title,
-                11.5F,
+                10.5F,
                 FontStyle.Bold,
                 ToolboxTheme.Text);
             titleLabel.Location = new Point(0, 0);
@@ -3575,16 +6117,38 @@ namespace IiqWorksToolbox
 
         private static ComboBox NewComboBox()
         {
-            return new ComboBox
+            return new DarkComboBox(
+                ToolboxTheme.Surface,
+                ToolboxTheme.Selection,
+                ToolboxTheme.Text,
+                ToolboxTheme.Muted)
             {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = ToolboxTheme.Surface,
-                ForeColor = ToolboxTheme.Text,
                 Font = new Font(
                     "Microsoft YaHei UI",
                     8.5F,
                     FontStyle.Regular),
+            };
+        }
+
+        private static Label NewResourceDescriptionLabel()
+        {
+            return new Label
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(17, 24, 32),
+                ForeColor = ToolboxTheme.Muted,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font(
+                    "Microsoft YaHei UI",
+                    8.15F,
+                    FontStyle.Regular),
+                Padding = new Padding(10, 7, 10, 7),
+                Margin = new Padding(0, 6, 0, 0),
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Text = "简介 / Description\r\n请选择资源",
+                AccessibleName = "资源简介 / Resource description",
             };
         }
 

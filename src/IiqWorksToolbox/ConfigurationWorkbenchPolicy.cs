@@ -8,6 +8,7 @@ namespace IiqWorksToolbox
     internal static class ConfigurationWorkbenchDecisionCodes
     {
         internal const string LocalReady = "local-ready";
+        internal const string OnlineReady = "online-ready";
         internal const string OnlineOnly = "online-only";
         internal const string AlreadyBound = "already-bound";
         internal const string Stale = "stale";
@@ -15,6 +16,7 @@ namespace IiqWorksToolbox
         internal const string RemoveConfirmation = "remove-confirmation";
         internal const string Disabled = "disabled";
         internal const string LocalNotReady = "local-not-ready";
+        internal const string LocalViewOnly = "local-view-only";
         internal const string NotBound = "not-bound";
     }
 
@@ -177,10 +179,62 @@ namespace IiqWorksToolbox
             }
             if (resource.Source == ResourceCatalogSource.Online)
             {
+                if (!string.Equals(
+                        resource.ResourceType,
+                        "kop",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return Decision(
+                        ConfigurationWorkbenchDecisionCodes.OnlineOnly,
+                        false,
+                        false,
+                        token,
+                        null);
+                }
+                var boundExact = snapshot.Resources.FirstOrDefault(item =>
+                    item.Source == ResourceCatalogSource.Local &&
+                    item.IsBoundToActiveConfiguration &&
+                    string.Equals(
+                        item.ResourceFamilyId,
+                        resource.ResourceFamilyId,
+                        StringComparison.Ordinal) &&
+                    string.Equals(
+                        item.Version,
+                        resource.Version,
+                        StringComparison.OrdinalIgnoreCase));
+                if (boundExact != null)
+                {
+                    return Decision(
+                        ConfigurationWorkbenchDecisionCodes.AlreadyBound,
+                        false,
+                        false,
+                        token,
+                        boundExact.ResourceId);
+                }
+                var onlineReplacement = snapshot.Resources.FirstOrDefault(item =>
+                    item.Source == ResourceCatalogSource.Local &&
+                    item.IsBoundToActiveConfiguration &&
+                    string.Equals(
+                        item.ResourceFamilyId,
+                        resource.ResourceFamilyId,
+                        StringComparison.Ordinal) &&
+                    !string.Equals(
+                        item.Version,
+                        resource.Version,
+                        StringComparison.OrdinalIgnoreCase));
+                if (onlineReplacement != null)
+                {
+                    return Decision(
+                        ConfigurationWorkbenchDecisionCodes.ReplaceRequired,
+                        true,
+                        true,
+                        token,
+                        onlineReplacement.ResourceId);
+                }
                 return Decision(
-                    ConfigurationWorkbenchDecisionCodes.OnlineOnly,
-                    false,
-                    false,
+                    ConfigurationWorkbenchDecisionCodes.OnlineReady,
+                    true,
+                    true,
                     token,
                     null);
             }
@@ -197,6 +251,15 @@ namespace IiqWorksToolbox
             {
                 return Decision(
                     ConfigurationWorkbenchDecisionCodes.AlreadyBound,
+                    false,
+                    false,
+                    token,
+                    null);
+            }
+            if (!resource.CanBindToConfiguration)
+            {
+                return Decision(
+                    ConfigurationWorkbenchDecisionCodes.LocalViewOnly,
                     false,
                     false,
                     token,

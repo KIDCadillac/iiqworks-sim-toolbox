@@ -345,8 +345,8 @@ namespace IiqWorksToolbox
 
             var features = new Label
             {
-                Location = new Point(20, 94),
-                Size = new Size(456, 84),
+                Location = new Point(20, 90),
+                Size = new Size(456, 100),
                 Font = new Font("Microsoft YaHei UI", 8.5F),
                 ForeColor = TextColor,
                 Text =
@@ -362,7 +362,7 @@ namespace IiqWorksToolbox
 
             var divider = new Panel
             {
-                Location = new Point(20, 200),
+                Location = new Point(20, 202),
                 Size = new Size(456, 1),
                 BackColor = BorderColor,
             };
@@ -371,7 +371,7 @@ namespace IiqWorksToolbox
             var safetyHeading = new Label
             {
                 AutoSize = true,
-                Location = new Point(20, 213),
+                Location = new Point(20, 215),
                 Font = new Font(
                     "Microsoft YaHei UI",
                     9F,
@@ -383,8 +383,8 @@ namespace IiqWorksToolbox
 
             var safety = new Label
             {
-                Location = new Point(20, 241),
-                Size = new Size(456, 92),
+                Location = new Point(20, 243),
+                Size = new Size(456, 90),
                 Font = new Font("Microsoft YaHei UI", 8.5F),
                 ForeColor = TextColor,
                 Text =

@@ -1276,6 +1276,467 @@ namespace IiqWorksToolbox
             return current;
         }
 
+        /// <summary>
+        /// Builds the local, offline catalog without starting Cockpit or
+        /// calling its REST API. The installable OptionPackages repository is
+        /// combined with every Cockpit Downloads tree found on this machine.
+        /// </summary>
+        internal IList<LocalResourceInfo> ReadLocalResources(
+            IEnumerable<RepositoryPackageInfo> repositoryPackages)
+        {
+            var resources = new Dictionary<string, LocalResourceInfo>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var package in repositoryPackages ??
+                Enumerable.Empty<RepositoryPackageInfo>())
+            {
+                if (package == null)
+                {
+                    continue;
+                }
+                var resource = new LocalResourceInfo
+                {
+                    ResourceType = "kop",
+                    Identifier = package.Name,
+                    DisplayName = package.Name,
+                    Version = package.Version,
+                    LocalPath = !string.IsNullOrWhiteSpace(package.KopPath)
+                        ? package.KopPath
+                        : package.VersionRoot,
+                    Sha256 = package.Sha256,
+                    ControllerCompatibility =
+                        package.ControllerCompatibility,
+                    SimCompatibility = package.SimCompatibility,
+                    Source = "option-packages",
+                    IsInstallableKop =
+                        string.IsNullOrWhiteSpace(package.Error) &&
+                        !string.IsNullOrWhiteSpace(package.KopPath) &&
+                        !string.IsNullOrWhiteSpace(package.Sha256),
+                    IsLoadedByActiveProfile =
+                        package.IsLoadedByActiveProfile,
+                    Error = package.Error,
+                };
+                resource.ReferencedProfiles.AddRange(
+                    package.ReferencedProfiles ?? new List<string>());
+                AddPreferredLocalResource(resources, resource);
+            }
+
+            var officialCatalog = new List<CockpitCatalogItem>();
+            string ignoredCachePath;
+            DateTime ignoredCacheTime;
+            TryReadOfficialCockpitIndex(
+                out officialCatalog,
+                out ignoredCachePath,
+                out ignoredCacheTime);
+
+            foreach (var downloadsRoot in FindCockpitDownloadsRoots())
+            {
+                ScanCockpitDownloadsRoot(
+                    downloadsRoot,
+                    officialCatalog,
+                    resources);
+            }
+
+            foreach (var resource in resources.Values)
+            {
+                EnrichLocalResourceMetadata(resource, officialCatalog);
+            }
+
+            return resources.Values
+                .OrderBy(item => item.DisplayName,
+                    StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(item => item.ResourceType,
+                    StringComparer.OrdinalIgnoreCase)
+                .ThenByDescending(item => ParseLocalCatalogVersion(
+                    item.Version))
+                .ThenByDescending(item => item.Version,
+                    StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private void EnrichLocalResourceMetadata(
+            LocalResourceInfo resource,
+            IEnumerable<CockpitCatalogItem> officialCatalog)
+        {
+            if (resource == null)
+            {
+                return;
+            }
+            var match = (officialCatalog ??
+                    Enumerable.Empty<CockpitCatalogItem>())
+                .Where(item => item != null && string.Equals(
+                    item.Identifier,
+                    resource.Identifier,
+                    StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(item => string.Equals(
+                    item.Version,
+                    resource.Version,
+                    StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(item => (item.Versions ?? new string[0])
+                    .Contains(
+                        resource.Version,
+                        StringComparer.OrdinalIgnoreCase))
+                .FirstOrDefault();
+            if (match == null)
+            {
+                return;
+            }
+
+            CockpitCatalogItem detailed;
+            if (TryReadToolboxCockpitPackageDetails(
+                    match,
+                    resource.Version,
+                    out detailed) ||
+                TryReadCachedCockpitPackageDetails(
+                    match,
+                    resource.Version,
+                    out detailed))
+            {
+                match = detailed;
+            }
+            if (string.IsNullOrWhiteSpace(resource.Description))
+            {
+                resource.Description = match.Description;
+            }
+            if (string.IsNullOrWhiteSpace(resource.Author))
+            {
+                resource.Author = match.Author;
+            }
+        }
+
+        internal string PreferredLocalResourceFolder()
+        {
+            return FindCockpitDownloadsRoots().FirstOrDefault() ??
+                paths.RepositoryRoot;
+        }
+
+        private void ScanCockpitDownloadsRoot(
+            string downloadsRoot,
+            IList<CockpitCatalogItem> officialCatalog,
+            IDictionary<string, LocalResourceInfo> resources)
+        {
+            string[] familyRoots;
+            try
+            {
+                familyRoots = Directory.GetDirectories(downloadsRoot);
+            }
+            catch
+            {
+                return;
+            }
+
+            foreach (var familyRoot in familyRoots.OrderBy(
+                value => value,
+                StringComparer.OrdinalIgnoreCase))
+            {
+                string[] versionRoots;
+                try
+                {
+                    versionRoots = Directory.GetDirectories(familyRoot);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                var directoryIdentifier = Path.GetFileName(familyRoot);
+                foreach (var versionRoot in versionRoots)
+                {
+                    var directoryVersion = Path.GetFileName(versionRoot);
+                    if (string.IsNullOrWhiteSpace(directoryIdentifier) ||
+                        string.IsNullOrWhiteSpace(directoryVersion))
+                    {
+                        continue;
+                    }
+
+                    string[] files;
+                    try
+                    {
+                        files = Directory.GetFiles(
+                            versionRoot,
+                            "*",
+                            SearchOption.TopDirectoryOnly);
+                    }
+                    catch
+                    {
+                        files = new string[0];
+                    }
+
+                    var catalogMatches = (officialCatalog ??
+                        new List<CockpitCatalogItem>())
+                        .Where(item => item != null &&
+                            string.Equals(
+                                item.Identifier,
+                                directoryIdentifier,
+                                StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(
+                                item.Version,
+                                directoryVersion,
+                                StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    var catalogItem = catalogMatches.FirstOrDefault(item =>
+                        FindExpectedLocalFile(files, item) != null) ??
+                        catalogMatches.FirstOrDefault();
+                    var selectedFile = FindExpectedLocalFile(
+                        files,
+                        catalogItem) ??
+                        files.FirstOrDefault(IsRecognizedLocalPackageFile);
+                    if (selectedFile == null &&
+                        files.Length == 0 &&
+                        !HasLocalResourceContent(versionRoot))
+                    {
+                        continue;
+                    }
+
+                    var resourceType = catalogItem == null
+                        ? InferLocalResourceType(
+                            selectedFile,
+                            directoryIdentifier)
+                        : catalogItem.Type;
+                    var resource = new LocalResourceInfo
+                    {
+                        ResourceType = string.IsNullOrWhiteSpace(resourceType)
+                            ? "unknown"
+                            : resourceType,
+                        Identifier = directoryIdentifier,
+                        DisplayName = catalogItem == null ||
+                            string.IsNullOrWhiteSpace(catalogItem.DisplayName)
+                                ? directoryIdentifier
+                                : catalogItem.DisplayName,
+                        Version = directoryVersion,
+                        LocalPath = selectedFile ?? versionRoot,
+                        Source = "cockpit-downloads",
+                        IsInstallableKop = false,
+                    };
+
+                    if (string.Equals(
+                            NormalizeLocalResourceType(resource.ResourceType),
+                            "kop",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(
+                            Path.GetExtension(selectedFile ?? string.Empty),
+                            ".kop",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        resource.ResourceType = "kop";
+                        if (string.IsNullOrWhiteSpace(selectedFile))
+                        {
+                            resource.Error =
+                                "Cockpit 下载目录中缺少 KOP 文件";
+                        }
+                        else
+                        {
+                            try
+                            {
+                                var manifest = ReadKopManifest(selectedFile);
+                                resource.Identifier = manifest.Name;
+                                resource.DisplayName = manifest.DisplayName;
+                                resource.Version = manifest.Version;
+                                resource.Sha256 = ComputeSha256(selectedFile);
+                            }
+                            catch (Exception ex)
+                            {
+                                resource.Error =
+                                    "KOP 元数据无法读取：" + ex.Message;
+                            }
+                        }
+                    }
+
+                    AddPreferredLocalResource(resources, resource);
+                }
+            }
+        }
+
+        private static void AddPreferredLocalResource(
+            IDictionary<string, LocalResourceInfo> resources,
+            LocalResourceInfo candidate)
+        {
+            if (candidate == null ||
+                string.IsNullOrWhiteSpace(candidate.Identifier) ||
+                string.IsNullOrWhiteSpace(candidate.Version))
+            {
+                return;
+            }
+            var key = string.Join(
+                "|",
+                NormalizeLocalResourceType(candidate.ResourceType),
+                candidate.Identifier.Trim().ToLowerInvariant(),
+                candidate.Version.Trim().ToLowerInvariant());
+            LocalResourceInfo existing;
+            if (!resources.TryGetValue(key, out existing) ||
+                (!existing.IsInstallableKop &&
+                 candidate.IsInstallableKop))
+            {
+                resources[key] = candidate;
+            }
+        }
+
+        private static string FindExpectedLocalFile(
+            IEnumerable<string> files,
+            CockpitCatalogItem item)
+        {
+            if (item == null || string.IsNullOrWhiteSpace(item.FileName))
+            {
+                return null;
+            }
+            var expectedName = Path.GetFileName(item.FileName);
+            return (files ?? Enumerable.Empty<string>()).FirstOrDefault(file =>
+                string.Equals(
+                    Path.GetFileName(file),
+                    expectedName,
+                    StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsRecognizedLocalPackageFile(string path)
+        {
+            switch ((Path.GetExtension(path) ?? string.Empty).ToLowerInvariant())
+            {
+                case ".kop":
+                case ".kip":
+                case ".swu":
+                case ".vcmx":
+                case ".zip":
+                case ".msi":
+                case ".exe":
+                case ".cab":
+                case ".7z":
+                case ".json":
+                case ".xml":
+                case ".yaml":
+                case ".yml":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool HasLocalResourceContent(string directory)
+        {
+            try
+            {
+                return Directory.EnumerateFileSystemEntries(directory).Any();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string InferLocalResourceType(
+            string path,
+            string identifier)
+        {
+            switch ((Path.GetExtension(path ?? string.Empty) ??
+                string.Empty).ToLowerInvariant())
+            {
+                case ".kop": return "kop";
+                case ".kip": return "kip";
+                case ".swu": return "swu";
+                case ".vcmx": return "vcmx";
+                case ".msi":
+                case ".exe": return "application";
+                case ".json":
+                case ".xml":
+                case ".yaml":
+                case ".yml": return "devicedescription";
+                case ".zip":
+                    return (identifier ?? string.Empty).IndexOf(
+                            "os",
+                            StringComparison.OrdinalIgnoreCase) >= 0
+                        ? "os"
+                        : "bundle";
+                default: return "unknown";
+            }
+        }
+
+        private static string NormalizeLocalResourceType(string value)
+        {
+            return (value ?? string.Empty)
+                .Trim()
+                .Replace("_", string.Empty)
+                .Replace("-", string.Empty)
+                .Replace(" ", string.Empty)
+                .ToLowerInvariant();
+        }
+
+        private static Version ParseLocalCatalogVersion(string value)
+        {
+            Version parsed;
+            return Version.TryParse(value ?? string.Empty, out parsed)
+                ? parsed
+                : new Version(0, 0);
+        }
+
+        private static IList<string> FindCockpitDownloadsRoots()
+        {
+            var result = new List<string>();
+            var configured = Environment.GetEnvironmentVariable(
+                "IIQWORKS_TOOLBOX_COCKPIT_DOWNLOADS");
+            foreach (var value in (configured ?? string.Empty).Split(
+                new[] { Path.PathSeparator },
+                StringSplitOptions.RemoveEmptyEntries))
+            {
+                AddCockpitDownloadsRoot(result, value);
+            }
+
+            if (result.Count == 0)
+            {
+                var localAppData = Environment.GetEnvironmentVariable(
+                    "IIQWORKS_TOOLBOX_LOCALAPPDATA");
+                if (string.IsNullOrWhiteSpace(localAppData))
+                {
+                    localAppData = Environment.GetFolderPath(
+                        Environment.SpecialFolder.LocalApplicationData);
+                }
+                var localKuka = Path.Combine(localAppData, "KUKA");
+                if (Directory.Exists(localKuka))
+                {
+                    try
+                    {
+                        foreach (var directory in Directory.GetDirectories(
+                            localKuka,
+                            "iiQWorks.Cockpit*",
+                            SearchOption.TopDirectoryOnly))
+                        {
+                            AddCockpitDownloadsRoot(
+                                result,
+                                Path.Combine(directory, "Downloads"));
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
+            return result
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(value => value,
+                    StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static void AddCockpitDownloadsRoot(
+            ICollection<string> result,
+            string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+            try
+            {
+                var path = Path.GetFullPath(
+                    Environment.ExpandEnvironmentVariables(value.Trim()));
+                if (Directory.Exists(path))
+                {
+                    result.Add(path);
+                }
+            }
+            catch
+            {
+            }
+        }
+
         private static bool TryReadOfficialCockpitIndex(
             out List<CockpitCatalogItem> items,
             out string sourcePath,
